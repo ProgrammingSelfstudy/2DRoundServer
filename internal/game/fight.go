@@ -1079,12 +1079,12 @@ func (f *FightService) fightSetup(role *store.Role, d store.Drama, auto int64, h
 		if i == len(monsterPos) {
 			break
 		}
-		u, obj := monsterOf(m, i)
+		u, obj := monsterAt(m, wave.posOf(i))
 		foes = append(foes, u)
 		objects = append(objects, obj)
 	}
 	start := proto.Message{
-		"combat_type": combatDrama, "formation": []proto.Message{{"group": 1, "formation_type": form.FormationType, "formation_lev": 1}, {"group": 2, "formation_type": 1, "formation_lev": 1}},
+		"combat_type": combatDrama, "formation": []proto.Message{{"group": 1, "formation_type": form.FormationType, "formation_lev": 1}, {"group": 2, "formation_type": wave.formationType(), "formation_lev": 1}},
 		"objects": objects, "is_auto": auto, "current_wave": 1, "total_wave": 1, "play_speed": 1,
 		"extra_args": []proto.Message{{"param": d.DunID}}, "string_ext_args": []proto.Message{},
 		"a_object_num": len(team), "actor_role_name": role.Name, "target_role_name": wave.Group, "suppress": 0,

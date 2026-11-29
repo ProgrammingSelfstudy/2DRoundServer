@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Extract the monsters of every main-line dungeon from the restored client: per dungeon
 (Config.DungeonData.data_drama_dungeon_info) its power and unit group (unit_id), per
-group (Config.UnitData*.data_unit1_table) its name and the 1-5 monster ids, per
+group (Config.UnitData*.data_unit1_table) its name, formation type and the 1-5 monster ids (with
+their slot: monster K stands on position K of that formation, as actionyearmonster_monster_info does), per
 monster (data_unit2_table) its name, career, camp, level and head template; the
 monster's skills are those of its head template in partners.json (the client keeps them
 in Config.PartnerData.data_partner_star under "<head>_<star>"), without the passive ones.
@@ -94,7 +95,7 @@ for dun, r in sorted(dungeons.items()):
         no_group += 1
         continue
     mons = []
-    for mid in g[11:16]:  # monster1..monster5
+    for slot, mid in enumerate(g[11:16], 1):  # monster1..monster5; monster K stands on formation position K, empty slots stay empty
         if not mid:
             continue
         m = monsters.get(mid)
@@ -105,8 +106,9 @@ for dun, r in sorted(dungeons.items()):
         sk = monster_skills(m[12])
         if sk is None:
             no_template += 1
-        mons.append({"bid": mid, "name": m[1], "career": m[2], "camp": m[3], "lev": m[5], "head": m[12], "skills": sk or []})
-    out[dun] = {"name": r[0], "unit_id": unit_id, "group": g[1], "power": power, "monsters": mons}
+        mons.append({"bid": mid, "slot": slot, "name": m[1], "career": m[2], "camp": m[3], "lev": m[5], "head": m[12], "skills": sk or []})
+    form = g[16] if len(g) > 16 and isinstance(g[16], list) and g[16] else [1]  # formation = {formation_type, formation_lev}
+    out[dun] = {"name": r[0], "unit_id": unit_id, "group": g[1], "power": power, "formation": form[0], "monsters": mons}
 
 json.dump({"source": "restored client dungeon_data.lua + unit_data*.lua (+ partner skills); hp / atk / speed are not in the client tables",
            "dungeons": {str(k): v for k, v in out.items()}},

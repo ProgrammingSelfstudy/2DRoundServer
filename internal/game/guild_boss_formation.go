@@ -106,5 +106,5 @@ func (f *FightService) guildBossTeam(role *store.Role, req proto.Message, h5 boo
 		return nil, nil, 0, errGuildBossFormation
 	}
 	team, objects := buildFightTeam(role, formType, slots, heroes)
-	return team, objects, formType, nil
+	return team, objects, formType, attachSkillBook(f.Store, team, true)
 }

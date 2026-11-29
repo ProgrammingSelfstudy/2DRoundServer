@@ -1,0 +1,45 @@
+{
+  "revision": 0,
+  "bid": 151101,
+  "skill": {
+    "id": "storm",
+    "name": "燎原",
+    "note": "全体伤害；另从中随机 2 人附加灼痕",
+    "kind": "active",
+    "firstRound": 2,
+    "cooldown": 3,
+    "targets": [
+      {
+        "id": "everyone",
+        "side": "enemy",
+        "take": 5
+      },
+      {
+        "id": "burned",
+        "side": "enemy",
+        "order": "random",
+        "take": 2,
+        "from": "everyone"
+      }
+    ],
+    "effects": [
+      {
+        "kind": "damage",
+        "group": "everyone",
+        "pct": 85
+      },
+      {
+        "kind": "status",
+        "group": "burned",
+        "status": "burn"
+      }
+    ],
+    "move": {
+      "all": {
+        "mode": "center",
+        "x": 0,
+        "y": 0
+      }
+    }
+  }
+}

@@ -253,6 +253,9 @@ func (c *campSvc) fight(s *gateway.Session, req proto.Message) error {
 			formType = max(1, req.Int("formation_type"))
 		}
 		team, objects := sideUnits(role.RID, role.SrvID, slots, formType, byID, true)
+		if err := attachSkillBook(c.st, team, isH5RoleSession(s)); err != nil {
+			return err
+		}
 		foeByID := map[int64]store.Partner{}
 		var foeSlots []store.FormationSlot
 		for i, m := range stage.Enemy {

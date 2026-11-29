@@ -211,6 +211,9 @@ func startArenaFight(s *gateway.Session, st *store.Store, fights *FightService, 
 	}
 	form := attack.form
 	team, objects := ownFightSide(role, form.FormationType, form.Slots, attack.byID)
+	if err := attachSkillBook(st, team, isH5RoleSession(s)); err != nil {
+		return err
+	}
 	if len(team) == 0 {
 		return refuseArenaChallenge(s, "没有可以出战的英雄")
 	}

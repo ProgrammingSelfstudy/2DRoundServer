@@ -53,6 +53,7 @@ function sectionMenu(path: string, title: string, icon: string): Menu.MenuOption
     meta: { icon, title, isHide: false, isFull: false, isAffix: false, isKeepAlive: false, permission: "read" }
   };
 }
+export const skillsMenu = sectionMenu("skills", "技能配置", "MagicStick");
 export const mailMenu = sectionMenu("mail", "邮件管理", "Message");
 export const activitiesMenu = sectionMenu("activities", "活动管理", "Calendar");
 
@@ -66,6 +67,7 @@ export function menusForRole(role: Role | undefined) {
     dashboardMenu,
     serversMenu,
     rolesMenu,
+    skillsMenu,
     mailMenu,
     payGroup,
     activitiesMenu,

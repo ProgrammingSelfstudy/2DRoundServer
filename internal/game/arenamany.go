@@ -1012,7 +1012,7 @@ type amDuels struct {
 }
 
 // play fights the three duels in order, mine[i] against theirs[i], until one side has two wins.
-func (a *amSvc) play(mine, theirs []atLive, rng *rand.Rand) (*amDuels, error) {
+func (a *amSvc) play(mine, theirs []atLive, rng *rand.Rand, h5 bool) (*amDuels, error) {
 	p := &amDuels{mine: mine, theirs: theirs}
 	for i := 0; i < len(mine) && i < len(theirs) && p.wins < 2 && p.loses < 2; i++ {
 		ms, mf, mb, err := a.at.opp(mine[i]).fighters(a.st)
@@ -1024,6 +1024,9 @@ func (a *amSvc) play(mine, theirs []atLive, rng *rand.Rand) (*amDuels, error) {
 			return nil, err
 		}
 		mu, mo := sideUnits(mine[i].RID, mine[i].SrvID, ms, mf, mb, true)
+		if err := attachSkillBook(a.st, mu, h5); err != nil {
+			return nil, err
+		}
 		tu, to := sideUnits(theirs[i].RID, theirs[i].SrvID, ts, tf, tb, false)
 		var rounds []fightRound
 		won := len(mu) > 0
@@ -1107,7 +1110,7 @@ func (a *amSvc) fight(s *gateway.Session, c *amCtx, req proto.Message) error {
 		mine[i].Pos = int64(i + 1)
 	}
 	theirs := a.matchLives(c, m.Def)
-	plan, err := a.play(mine, theirs, a.rng())
+	plan, err := a.play(mine, theirs, a.rng(), isH5RoleSession(s))
 	if err != nil {
 		return err
 	}

@@ -13,7 +13,7 @@ import (
 var (
 	clientPlatforms = map[string]bool{"*": true, "wechat": true, "douyin": true, "h5": true, "android": true, "ios": true}
 	reVersion       = regexp.MustCompile(`^[0-9A-Za-z._-]{1,32}$`)
-	reCfgKey        = regexp.MustCompile(`^(cdn_base|ws_url|notice|min_version|update_url|switch\.[a-z0-9_]{1,32})$`)
+	reCfgKey        = regexp.MustCompile(`^(cdn_base|ws_url|h5_game_url|notice|min_version|update_url|switch\.[a-z0-9_]{1,32})$`)
 	reWSURL         = regexp.MustCompile(`^wss?://[^\s/]+(/\S*)?$`)
 )
 

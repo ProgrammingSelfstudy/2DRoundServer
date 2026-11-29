@@ -805,6 +805,28 @@ func (c *champSvc) fight(m *champMatch, a, b *champEntrant, rng *rand.Rand, now 
 	if len(au) == 0 || len(bu) == 0 {
 		return false
 	}
+	// Scheduled tournament matches have no client session. Use the account platform of the entrants.
+	h5 := false
+	for _, entrant := range []*champEntrant{a, b} {
+		if entrant.Robot {
+			continue
+		}
+		role, err := c.st.RoleByID(entrant.RID)
+		if err != nil {
+			return false
+		}
+		account, err := c.st.AccountByID(role.AccountID)
+		if err != nil {
+			return false
+		}
+		if account.Platform == store.PlatformH5 {
+			h5 = true
+			break
+		}
+	}
+	if err := attachSkillBook(c.st, au, h5); err != nil {
+		return false
+	}
 	rounds, won, sim := playFight(au, bu, rng, maxFightRounds)
 	combat := int64(combatChampion)
 	if c.cross {

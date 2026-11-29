@@ -1001,11 +1001,14 @@ type caDuels struct {
 
 // play fights the teams in order, team i against team i, until one side has two wins. A team without heroes loses to
 // one with heroes; when neither has any it is a draw, which is no win for anybody.
-func (c *caSvc) play(cx *caCtx, mine, theirs []caTeamData, foe caOpp, rng *rand.Rand) (*caDuels, error) {
+func (c *caSvc) play(cx *caCtx, mine, theirs []caTeamData, foe caOpp, rng *rand.Rand, h5 bool) (*caDuels, error) {
 	p := &caDuels{}
 	face := cx.me.Face
 	for i := 0; i < caTeams && p.wins < 2 && p.loses < 2; i++ {
 		mu, mo := sideUnits(cx.role.RID, cx.role.SrvID, mine[i].Slots, mine[i].FormType, mine[i].ByID, true)
+		if err := attachSkillBook(c.st, mu, h5); err != nil {
+			return nil, err
+		}
 		tu, to := sideUnits(foe.RID, foe.SrvID, theirs[i].Slots, theirs[i].FormType, theirs[i].ByID, false)
 		var rounds []fightRound
 		var sim *fightSim
@@ -1095,7 +1098,7 @@ func (c *caSvc) challenge(s *gateway.Session, cx *caCtx, req proto.Message) erro
 		return err
 	}
 	rng := c.rng()
-	plan, err := c.play(cx, mine, theirs, *foe, rng)
+	plan, err := c.play(cx, mine, theirs, *foe, rng, isH5RoleSession(s))
 	if err != nil {
 		return err
 	}

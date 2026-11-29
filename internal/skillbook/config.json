@@ -1,0 +1,3647 @@
+{
+  "rules": {
+    "maxRounds": 20,
+    "chainDepth": 4,
+    "defenseK": 600,
+    "counterBonus": 250,
+    "mitigationCap": 800,
+    "variance": 50,
+    "hitCap": 0,
+    "statLayers": [
+      "flat",
+      "percent",
+      "passive",
+      "status"
+    ],
+    "damageStages": [
+      "defense",
+      "bonus",
+      "counter",
+      "crit",
+      "mitigation",
+      "variance",
+      "cap"
+    ]
+  },
+  "counters": {
+    "ember": [
+      "moss"
+    ],
+    "moss": [
+      "tide"
+    ],
+    "tide": [
+      "ember"
+    ]
+  },
+  "statuses": [
+    {
+      "id": "burn",
+      "name": "灼痕",
+      "good": false,
+      "rounds": 2,
+      "maxStacks": 3,
+      "dispellable": true,
+      "dotPct": 25
+    },
+    {
+      "id": "daze",
+      "name": "恍惚",
+      "good": false,
+      "rounds": 1,
+      "maxStacks": 1,
+      "dispellable": true,
+      "control": true
+    },
+    {
+      "id": "crack",
+      "name": "裂甲",
+      "good": false,
+      "rounds": 2,
+      "maxStacks": 2,
+      "dispellable": true,
+      "mods": [
+        {
+          "stat": "def",
+          "layer": "status",
+          "permille": -200
+        }
+      ]
+    },
+    {
+      "id": "rally",
+      "name": "鼓舞",
+      "good": true,
+      "rounds": 2,
+      "maxStacks": 1,
+      "dispellable": true,
+      "mods": [
+        {
+          "stat": "atk",
+          "layer": "status",
+          "permille": 200
+        },
+        {
+          "stat": "speed",
+          "layer": "status",
+          "add": 15
+        }
+      ]
+    },
+    {
+      "id": "mend",
+      "name": "愈合",
+      "good": true,
+      "rounds": 2,
+      "maxStacks": 1,
+      "dispellable": true,
+      "hotPct": 40
+    },
+    {
+      "id": "rage",
+      "name": "怒意",
+      "good": true,
+      "rounds": 99,
+      "maxStacks": 5,
+      "dispellable": false,
+      "mods": [
+        {
+          "stat": "dmgUp",
+          "layer": "status",
+          "add": 60
+        }
+      ]
+    },
+    {
+      "id": "bleed",
+      "name": "流血",
+      "good": false,
+      "rounds": 2,
+      "maxStacks": 2,
+      "dispellable": true,
+      "dotPct": 30
+    },
+    {
+      "id": "poison",
+      "name": "中毒",
+      "good": false,
+      "rounds": 3,
+      "maxStacks": 1,
+      "dispellable": true,
+      "dotPct": 22
+    },
+    {
+      "id": "slow",
+      "name": "迟缓",
+      "good": false,
+      "rounds": 2,
+      "maxStacks": 1,
+      "dispellable": true,
+      "mods": [
+        {
+          "stat": "speed",
+          "layer": "status",
+          "permille": -200
+        }
+      ]
+    },
+    {
+      "id": "weaken",
+      "name": "虚弱",
+      "good": false,
+      "rounds": 2,
+      "maxStacks": 1,
+      "dispellable": true,
+      "mods": [
+        {
+          "stat": "atk",
+          "layer": "status",
+          "permille": -250
+        }
+      ]
+    },
+    {
+      "id": "swift",
+      "name": "迅捷",
+      "good": true,
+      "rounds": 2,
+      "maxStacks": 1,
+      "dispellable": true,
+      "mods": [
+        {
+          "stat": "speed",
+          "layer": "status",
+          "add": 20
+        }
+      ]
+    },
+    {
+      "id": "keen",
+      "name": "锐意",
+      "good": true,
+      "rounds": 2,
+      "maxStacks": 1,
+      "dispellable": true,
+      "mods": [
+        {
+          "stat": "crit",
+          "layer": "status",
+          "add": 200
+        }
+      ]
+    },
+    {
+      "id": "guarded",
+      "name": "坚守",
+      "good": true,
+      "rounds": 2,
+      "maxStacks": 1,
+      "dispellable": true,
+      "mods": [
+        {
+          "stat": "dmgDown",
+          "layer": "status",
+          "add": 250
+        }
+      ]
+    },
+    {
+      "id": "blessed",
+      "name": "蒙福",
+      "good": true,
+      "rounds": 99,
+      "maxStacks": 1,
+      "dispellable": false,
+      "mods": [
+        {
+          "stat": "atk",
+          "layer": "status",
+          "permille": 80
+        },
+        {
+          "stat": "dmgDown",
+          "layer": "status",
+          "add": 50
+        }
+      ]
+    }
+  ],
+  "skills": [
+    {
+      "id": "jab",
+      "name": "直刺",
+      "note": "普攻：打最近的一个",
+      "kind": "normal",
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "nearest",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 100
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "spark",
+      "name": "火星",
+      "note": "普攻：原地打随机一个",
+      "kind": "normal",
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "random",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 95
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "sweep",
+      "name": "横扫前排",
+      "note": "打前排全部，叠裂甲",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "row",
+          "side": "enemy",
+          "area": "front",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "row",
+          "pct": 120
+        },
+        {
+          "kind": "status",
+          "group": "row",
+          "status": "crack",
+          "chance": 60
+        }
+      ],
+      "move": {
+        "all": {
+          "mode": "center",
+          "x": 2,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "lance",
+      "name": "贯列",
+      "note": "打人数最多的一列",
+      "kind": "active",
+      "firstRound": 2,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "lane",
+          "side": "enemy",
+          "area": "mostLane",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "lane",
+          "pct": 150
+        }
+      ],
+      "move": {
+        "all": {
+          "mode": "lane",
+          "x": -2,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "storm",
+      "name": "燎原",
+      "note": "全体伤害；另从中随机 2 人附加灼痕",
+      "kind": "active",
+      "firstRound": 2,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "everyone",
+          "side": "enemy",
+          "take": "all"
+        },
+        {
+          "id": "burned",
+          "side": "enemy",
+          "order": "random",
+          "take": 2,
+          "from": "everyone"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "everyone",
+          "pct": 85
+        },
+        {
+          "kind": "status",
+          "group": "burned",
+          "status": "burn"
+        }
+      ],
+      "move": {
+        "all": {
+          "mode": "center",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "triple",
+      "name": "三点齐发",
+      "note": "随机 3 人；血量低于 50% 伤害 +30%",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "random",
+          "take": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 110,
+          "bonus": 300,
+          "when": {
+            "hpBelow": 500
+          }
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "flurry",
+      "name": "连击",
+      "note": "一人三段，射程 3 格",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 1,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "lowestHP",
+          "take": 1,
+          "range": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 60,
+          "hits": 3
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "hush",
+      "name": "定身",
+      "note": "先手：控制攻击最高的一人",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "priority": 10,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "highestAtk",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "daze",
+          "chance": 70
+        }
+      ]
+    },
+    {
+      "id": "balm",
+      "name": "群疗",
+      "note": "治疗生命最低的 3 人并驱散 1 个负面",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "lowestHP",
+          "take": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "heal",
+          "group": "t",
+          "pct": 130
+        },
+        {
+          "kind": "dispel",
+          "group": "t",
+          "count": 1
+        }
+      ],
+      "move": {
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "opening",
+      "name": "战鼓",
+      "note": "开场：全队鼓舞",
+      "kind": "passive",
+      "trigger": {
+        "on": "battleStart"
+      },
+      "targets": [
+        {
+          "id": "team",
+          "side": "ally",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "team",
+          "status": "rally"
+        }
+      ]
+    },
+    {
+      "id": "riposte",
+      "name": "还击",
+      "note": "受击 40% 反击，每行动一次，反击不再引发反击",
+      "kind": "passive",
+      "trigger": {
+        "on": "onDamaged",
+        "who": "self",
+        "chance": 40,
+        "limit": {
+          "perAction": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "a",
+          "side": "attacker",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "a",
+          "pct": 60,
+          "noCrit": true
+        }
+      ]
+    },
+    {
+      "id": "pursuit",
+      "name": "乘胜",
+      "note": "击杀后追加一次普攻，每回合一次",
+      "kind": "passive",
+      "trigger": {
+        "on": "onKill",
+        "who": "self",
+        "limit": {
+          "perRound": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "me",
+          "side": "self",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "cast",
+          "group": "me",
+          "skill": "jab"
+        }
+      ]
+    },
+    {
+      "id": "grudge",
+      "name": "积怒",
+      "note": "队友倒下叠怒意",
+      "kind": "passive",
+      "trigger": {
+        "on": "onDeath",
+        "who": "ally",
+        "canChain": true
+      },
+      "targets": [
+        {
+          "id": "me",
+          "side": "self",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "me",
+          "status": "rage"
+        }
+      ]
+    },
+    {
+      "id": "ward",
+      "name": "护幕",
+      "note": "回合开始：生命最低的队友获得护盾",
+      "kind": "passive",
+      "trigger": {
+        "on": "roundStart"
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "lowestHP",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "shield",
+          "group": "t",
+          "pct": 50
+        }
+      ]
+    },
+    {
+      "id": "rekindle",
+      "name": "余烬",
+      "note": "死亡时以 30% 生命复活，整场一次",
+      "kind": "passive",
+      "trigger": {
+        "on": "onDeath",
+        "who": "self",
+        "canChain": true,
+        "limit": {
+          "perBattle": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "me",
+          "side": "self",
+          "take": 1,
+          "filter": {
+            "dead": true
+          }
+        }
+      ],
+      "effects": [
+        {
+          "kind": "revive",
+          "group": "me",
+          "targetHP": 300
+        }
+      ]
+    },
+    {
+      "id": "sturdy",
+      "name": "厚实",
+      "note": "属性被动，不产生战报",
+      "kind": "passive",
+      "mods": [
+        {
+          "stat": "hp",
+          "layer": "passive",
+          "permille": 200
+        },
+        {
+          "stat": "dmgDown",
+          "layer": "passive",
+          "add": 100
+        }
+      ]
+    },
+    {
+      "id": "n_slash",
+      "name": "劈砍",
+      "kind": "normal",
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "nearest",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 100
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "n_bash",
+      "name": "盾击",
+      "kind": "normal",
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "nearest",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 90
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "daze",
+          "chance": 8
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "n_bolt",
+      "name": "奥术飞弹",
+      "kind": "normal",
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "random",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 95
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "n_arrow",
+      "name": "点射",
+      "kind": "normal",
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "lowestHP",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 88
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "n_cleave",
+      "name": "双斩",
+      "kind": "normal",
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "nearest",
+          "take": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 62
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "n_chime",
+      "name": "轻诵",
+      "kind": "normal",
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "random",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 70
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_execute",
+      "name": "终结一击",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "lowestHP",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 190,
+          "bonus": 400,
+          "when": {
+            "hpBelow": 400
+          }
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_pierce",
+      "name": "破甲刺",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "nearest",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 170,
+          "ignoreDefense": true
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "crack"
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_backstab",
+      "name": "潜影袭",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "area": "back",
+          "order": "lowestDef",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 180,
+          "sureHit": true
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_frenzy",
+      "name": "疾风五连",
+      "kind": "active",
+      "firstRound": 2,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "nearest",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 40,
+          "hits": 5
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_duel",
+      "name": "点名决斗",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "highestAtk",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 150
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "weaken"
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_trueblade",
+      "name": "真言之刃",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "nearest",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 105,
+          "true": true,
+          "noCrit": true
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_twin",
+      "name": "双星坠",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "random",
+          "take": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 125
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_scatter",
+      "name": "散射",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "random",
+          "take": 4
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 82
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_chain",
+      "name": "跃动雷链",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "random",
+          "take": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 98
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "slow",
+          "chance": 50
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_venom",
+      "name": "毒雾瓶",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "random",
+          "take": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 60
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "poison",
+          "chance": 85
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_rend",
+      "name": "裂创",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "nearest",
+          "take": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 105
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "bleed",
+          "chance": 80
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_shockwave",
+      "name": "地裂波",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "area": "front",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 112
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "slow",
+          "chance": 40
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_lancewind",
+      "name": "穿林风",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "area": "mostLane",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 140
+        }
+      ],
+      "move": {
+        "all": {
+          "mode": "lane",
+          "x": -2,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_rainback",
+      "name": "陨雨",
+      "kind": "active",
+      "firstRound": 2,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "area": "back",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 118
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_sweepmost",
+      "name": "横断",
+      "kind": "active",
+      "firstRound": 2,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "area": "mostRow",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 108
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "bleed",
+          "chance": 40
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "target",
+          "x": -2,
+          "y": 0
+        },
+        "multi": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        },
+        "all": {
+          "mode": "center",
+          "x": 1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_frontmid",
+      "name": "压城火墙",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "area": "frontMiddle",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 90
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "burn",
+          "chance": 50
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_blizzard",
+      "name": "霜天",
+      "kind": "active",
+      "firstRound": 2,
+      "cooldown": 4,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 78
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "slow",
+          "chance": 60
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_meteor",
+      "name": "星陨",
+      "kind": "active",
+      "firstRound": 2,
+      "cooldown": 4,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 96
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_plague",
+      "name": "蚀骨瘴",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 4,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 45
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "poison",
+          "chance": 60
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_thunder",
+      "name": "万雷",
+      "kind": "active",
+      "firstRound": 2,
+      "cooldown": 4,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "take": "all"
+        },
+        {
+          "id": "one",
+          "side": "enemy",
+          "order": "random",
+          "from": "t",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 72
+        },
+        {
+          "kind": "status",
+          "group": "one",
+          "status": "daze",
+          "chance": 60
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_freeze",
+      "name": "冰封",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "highestSpeed",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 70
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "daze",
+          "chance": 75
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_bind",
+      "name": "藤缚",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 4,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "random",
+          "take": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "daze",
+          "chance": 45
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "slow"
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_hush",
+      "name": "噤声",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "priority": 5,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "highestAtk",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "weaken"
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "daze",
+          "chance": 50
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_heal",
+      "name": "润泽",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "lowestHP",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "heal",
+          "group": "t",
+          "pct": 230
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_heal3",
+      "name": "群体祷愈",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "lowestHP",
+          "take": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "heal",
+          "group": "t",
+          "pct": 120
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_rejuv",
+      "name": "春生",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "mend"
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_cleanse",
+      "name": "净泉",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "lowestHP",
+          "take": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "dispel",
+          "group": "t",
+          "count": 2
+        },
+        {
+          "kind": "heal",
+          "group": "t",
+          "pct": 70
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_shieldall",
+      "name": "圣幕",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 4,
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "shield",
+          "group": "t",
+          "pct": 62
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_shieldone",
+      "name": "壁垒",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 2,
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "lowestHP",
+          "take": 1
+        },
+        {
+          "id": "me",
+          "side": "self",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "shield",
+          "group": "t",
+          "pct": 150
+        },
+        {
+          "kind": "shield",
+          "group": "me",
+          "pct": 60
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_warcry",
+      "name": "战吼",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 4,
+      "priority": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "rally"
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_haste",
+      "name": "轻羽祝福",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "priority": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "highestAtk",
+          "take": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "swift"
+        },
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "keen"
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_revive",
+      "name": "唤魂",
+      "kind": "active",
+      "firstRound": 2,
+      "cooldown": 6,
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "highestAtk",
+          "filter": {
+            "dead": true
+          },
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "revive",
+          "group": "t",
+          "pct": 40,
+          "targetHP": 250
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_steal",
+      "name": "褫夺",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "highestAtk",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "dispel",
+          "group": "t",
+          "count": 2
+        },
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 110
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "a_guardstance",
+      "name": "磐石姿态",
+      "kind": "active",
+      "firstRound": 1,
+      "cooldown": 3,
+      "targets": [
+        {
+          "id": "me",
+          "side": "self",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "me",
+          "status": "guarded"
+        },
+        {
+          "kind": "shield",
+          "group": "me",
+          "pct": 90
+        }
+      ],
+      "move": {
+        "single": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "multi": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        },
+        "all": {
+          "mode": "stay",
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "p_stone",
+      "name": "岩躯",
+      "kind": "passive",
+      "mods": [
+        {
+          "stat": "hp",
+          "layer": "passive",
+          "permille": 220
+        },
+        {
+          "stat": "def",
+          "layer": "passive",
+          "permille": 120
+        }
+      ]
+    },
+    {
+      "id": "p_wind",
+      "name": "风行",
+      "kind": "passive",
+      "mods": [
+        {
+          "stat": "speed",
+          "layer": "passive",
+          "add": 18
+        },
+        {
+          "stat": "dodge",
+          "layer": "passive",
+          "add": 60
+        }
+      ]
+    },
+    {
+      "id": "p_blood",
+      "name": "锋血",
+      "kind": "passive",
+      "mods": [
+        {
+          "stat": "atk",
+          "layer": "passive",
+          "permille": 160
+        },
+        {
+          "stat": "crit",
+          "layer": "passive",
+          "add": 60
+        }
+      ]
+    },
+    {
+      "id": "p_mind",
+      "name": "秘法亲和",
+      "kind": "passive",
+      "mods": [
+        {
+          "stat": "atk",
+          "layer": "passive",
+          "permille": 200
+        }
+      ]
+    },
+    {
+      "id": "p_grace",
+      "name": "恩泽",
+      "kind": "passive",
+      "mods": [
+        {
+          "stat": "hp",
+          "layer": "passive",
+          "permille": 180
+        },
+        {
+          "stat": "dmgDown",
+          "layer": "passive",
+          "add": 60
+        }
+      ]
+    },
+    {
+      "id": "p_eye",
+      "name": "鹰目",
+      "kind": "passive",
+      "mods": [
+        {
+          "stat": "crit",
+          "layer": "passive",
+          "add": 140
+        },
+        {
+          "stat": "hit",
+          "layer": "passive",
+          "add": 30
+        }
+      ]
+    },
+    {
+      "id": "p_counter",
+      "name": "以牙还牙",
+      "kind": "passive",
+      "trigger": {
+        "on": "onDamaged",
+        "who": "self",
+        "chance": 45,
+        "limit": {
+          "perAction": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "attacker",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 65,
+          "noCrit": true
+        }
+      ]
+    },
+    {
+      "id": "p_thorn",
+      "name": "荆棘",
+      "kind": "passive",
+      "trigger": {
+        "on": "onDamaged",
+        "who": "self",
+        "limit": {
+          "perAction": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "attacker",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "bleed"
+        }
+      ]
+    },
+    {
+      "id": "p_follow",
+      "name": "追猎",
+      "kind": "passive",
+      "trigger": {
+        "on": "onKill",
+        "who": "self",
+        "limit": {
+          "perRound": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "lowestHP",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 95
+        }
+      ]
+    },
+    {
+      "id": "p_double",
+      "name": "连环",
+      "kind": "passive",
+      "trigger": {
+        "on": "afterAction",
+        "who": "self",
+        "chance": 30,
+        "limit": {
+          "perRound": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "enemy",
+          "order": "nearest",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "damage",
+          "group": "t",
+          "pct": 60
+        }
+      ]
+    },
+    {
+      "id": "p_critburn",
+      "name": "灼心",
+      "kind": "passive",
+      "trigger": {
+        "on": "onCrit",
+        "who": "self",
+        "limit": {
+          "perAction": 2
+        }
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "victim",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "burn"
+        }
+      ]
+    },
+    {
+      "id": "p_mark",
+      "name": "猎手印记",
+      "kind": "passive",
+      "trigger": {
+        "on": "onHit",
+        "who": "self",
+        "chance": 35,
+        "limit": {
+          "perAction": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "victim",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "crack"
+        }
+      ]
+    },
+    {
+      "id": "p_aurahp",
+      "name": "晨曦光环",
+      "kind": "passive",
+      "trigger": {
+        "on": "battleStart"
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "blessed"
+        }
+      ]
+    },
+    {
+      "id": "p_auraspd",
+      "name": "疾风光环",
+      "kind": "passive",
+      "trigger": {
+        "on": "battleStart"
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "take": "all"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "t",
+          "status": "swift"
+        }
+      ]
+    },
+    {
+      "id": "p_roundheal",
+      "name": "细雨",
+      "kind": "passive",
+      "trigger": {
+        "on": "roundStart"
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "lowestHP",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "heal",
+          "group": "t",
+          "pct": 60
+        }
+      ]
+    },
+    {
+      "id": "p_roundshield",
+      "name": "守望",
+      "kind": "passive",
+      "trigger": {
+        "on": "roundStart",
+        "limit": {
+          "cooldown": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "lowestHP",
+          "take": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "shield",
+          "group": "t",
+          "pct": 45
+        }
+      ]
+    },
+    {
+      "id": "p_lasthope",
+      "name": "不屈",
+      "kind": "passive",
+      "trigger": {
+        "on": "onDamaged",
+        "who": "self",
+        "self": {
+          "hpBelow": 350
+        },
+        "limit": {
+          "perBattle": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "me",
+          "side": "self",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "heal",
+          "group": "me",
+          "targetHP": 220
+        },
+        {
+          "kind": "status",
+          "group": "me",
+          "status": "guarded"
+        }
+      ]
+    },
+    {
+      "id": "p_phoenix",
+      "name": "余火重燃",
+      "kind": "passive",
+      "trigger": {
+        "on": "onDeath",
+        "who": "self",
+        "canChain": true,
+        "limit": {
+          "perBattle": 1
+        }
+      },
+      "targets": [
+        {
+          "id": "me",
+          "side": "self",
+          "filter": {
+            "dead": true
+          },
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "revive",
+          "group": "me",
+          "targetHP": 280
+        }
+      ]
+    },
+    {
+      "id": "p_avenge",
+      "name": "悲愤",
+      "kind": "passive",
+      "trigger": {
+        "on": "onDeath",
+        "who": "ally",
+        "canChain": true
+      },
+      "targets": [
+        {
+          "id": "me",
+          "side": "self",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "status",
+          "group": "me",
+          "status": "rage"
+        }
+      ]
+    },
+    {
+      "id": "p_endcleanse",
+      "name": "回合涤尘",
+      "kind": "passive",
+      "trigger": {
+        "on": "roundEnd"
+      },
+      "targets": [
+        {
+          "id": "t",
+          "side": "ally",
+          "order": "lowestHP",
+          "take": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "dispel",
+          "group": "t",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "talents": [
+    {
+      "id": "haste",
+      "name": "疾行",
+      "note": "速度 +20",
+      "mods": [
+        {
+          "stat": "speed",
+          "layer": "flat",
+          "add": 20
+        }
+      ]
+    },
+    {
+      "id": "might",
+      "name": "强攻",
+      "note": "攻击 +15%",
+      "mods": [
+        {
+          "stat": "atk",
+          "layer": "percent",
+          "permille": 150
+        }
+      ]
+    },
+    {
+      "id": "vigor",
+      "name": "厚血",
+      "note": "生命 +20%",
+      "mods": [
+        {
+          "stat": "hp",
+          "layer": "percent",
+          "permille": 200
+        }
+      ]
+    },
+    {
+      "id": "armor",
+      "name": "坚甲",
+      "note": "防御 +25%",
+      "mods": [
+        {
+          "stat": "def",
+          "layer": "percent",
+          "permille": 250
+        }
+      ]
+    },
+    {
+      "id": "focus",
+      "name": "会心",
+      "note": "暴击 +15%",
+      "mods": [
+        {
+          "stat": "crit",
+          "layer": "flat",
+          "add": 150
+        }
+      ]
+    }
+  ],
+  "units": [
+    {
+      "id": "guard",
+      "name": "盾卫",
+      "role": "tank",
+      "element": "moss",
+      "stats": {
+        "hp": 5200,
+        "atk": 420,
+        "def": 420,
+        "speed": 80,
+        "hit": 950,
+        "dodge": 0,
+        "crit": 50,
+        "critDmg": 1500
+      },
+      "skills": [
+        "jab",
+        "sweep",
+        "riposte",
+        "sturdy"
+      ]
+    },
+    {
+      "id": "lancer",
+      "name": "枪手",
+      "role": "fighter",
+      "element": "ember",
+      "stats": {
+        "hp": 3600,
+        "atk": 640,
+        "def": 240,
+        "speed": 105,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 200,
+        "critDmg": 1600
+      },
+      "skills": [
+        "jab",
+        "lance",
+        "pursuit",
+        "grudge"
+      ]
+    },
+    {
+      "id": "blade",
+      "name": "影刃",
+      "role": "fighter",
+      "element": "tide",
+      "stats": {
+        "hp": 3100,
+        "atk": 690,
+        "def": 190,
+        "speed": 125,
+        "hit": 980,
+        "dodge": 120,
+        "crit": 300,
+        "critDmg": 1700
+      },
+      "skills": [
+        "jab",
+        "flurry",
+        "rekindle"
+      ]
+    },
+    {
+      "id": "mage",
+      "name": "焰师",
+      "role": "mage",
+      "element": "ember",
+      "stats": {
+        "hp": 2900,
+        "atk": 720,
+        "def": 170,
+        "speed": 98,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 150,
+        "critDmg": 1500
+      },
+      "skills": [
+        "spark",
+        "storm"
+      ]
+    },
+    {
+      "id": "archer",
+      "name": "弓手",
+      "role": "mage",
+      "element": "moss",
+      "stats": {
+        "hp": 3000,
+        "atk": 660,
+        "def": 180,
+        "speed": 112,
+        "hit": 1000,
+        "dodge": 60,
+        "crit": 250,
+        "critDmg": 1600
+      },
+      "skills": [
+        "spark",
+        "triple",
+        "hush"
+      ]
+    },
+    {
+      "id": "healer",
+      "name": "药师",
+      "role": "support",
+      "element": "tide",
+      "stats": {
+        "hp": 3300,
+        "atk": 520,
+        "def": 230,
+        "speed": 100,
+        "hit": 950,
+        "dodge": 30,
+        "crit": 50,
+        "critDmg": 1500
+      },
+      "skills": [
+        "spark",
+        "balm",
+        "opening",
+        "ward"
+      ]
+    },
+    {
+      "id": "rock",
+      "name": "石垒",
+      "role": "tank",
+      "element": "moss",
+      "stats": {
+        "hp": 4880,
+        "atk": 450,
+        "def": 364,
+        "speed": 78,
+        "hit": 980,
+        "dodge": 0,
+        "crit": 60,
+        "critDmg": 1500
+      },
+      "skills": [
+        "n_bash",
+        "a_shockwave",
+        "a_guardstance",
+        "p_stone"
+      ]
+    },
+    {
+      "id": "oath",
+      "name": "铁誓",
+      "role": "tank",
+      "element": "ember",
+      "stats": {
+        "hp": 4940,
+        "atk": 440,
+        "def": 372,
+        "speed": 81,
+        "hit": 980,
+        "dodge": 0,
+        "crit": 60,
+        "critDmg": 1500
+      },
+      "skills": [
+        "n_slash",
+        "a_duel",
+        "a_shieldone",
+        "p_counter"
+      ]
+    },
+    {
+      "id": "bramble",
+      "name": "荆卫",
+      "role": "tank",
+      "element": "moss",
+      "stats": {
+        "hp": 5000,
+        "atk": 430,
+        "def": 380,
+        "speed": 84,
+        "hit": 980,
+        "dodge": 0,
+        "crit": 60,
+        "critDmg": 1500
+      },
+      "skills": [
+        "n_bash",
+        "a_bind",
+        "a_rend",
+        "p_thorn"
+      ]
+    },
+    {
+      "id": "rime",
+      "name": "霜盾",
+      "role": "tank",
+      "element": "tide",
+      "stats": {
+        "hp": 5060,
+        "atk": 420,
+        "def": 388,
+        "speed": 87,
+        "hit": 980,
+        "dodge": 0,
+        "crit": 60,
+        "critDmg": 1500
+      },
+      "skills": [
+        "n_bash",
+        "a_freeze",
+        "a_guardstance",
+        "p_lasthope"
+      ]
+    },
+    {
+      "id": "bastion",
+      "name": "圣壁",
+      "role": "tank",
+      "element": "ember",
+      "stats": {
+        "hp": 5120,
+        "atk": 410,
+        "def": 396,
+        "speed": 90,
+        "hit": 980,
+        "dodge": 0,
+        "crit": 60,
+        "critDmg": 1500
+      },
+      "skills": [
+        "n_slash",
+        "a_shieldall",
+        "a_shockwave",
+        "p_grace"
+      ]
+    },
+    {
+      "id": "gale",
+      "name": "裂风",
+      "role": "fighter",
+      "element": "moss",
+      "stats": {
+        "hp": 3380,
+        "atk": 660,
+        "def": 224,
+        "speed": 102,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 190,
+        "critDmg": 1600
+      },
+      "skills": [
+        "n_cleave",
+        "a_frenzy",
+        "a_lancewind",
+        "p_wind"
+      ]
+    },
+    {
+      "id": "crimson",
+      "name": "赤刃",
+      "role": "fighter",
+      "element": "ember",
+      "stats": {
+        "hp": 3440,
+        "atk": 650,
+        "def": 232,
+        "speed": 105,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 190,
+        "critDmg": 1600
+      },
+      "skills": [
+        "n_slash",
+        "a_rend",
+        "a_execute",
+        "p_blood"
+      ]
+    },
+    {
+      "id": "shade",
+      "name": "影步",
+      "role": "fighter",
+      "element": "tide",
+      "stats": {
+        "hp": 3500,
+        "atk": 640,
+        "def": 240,
+        "speed": 108,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 190,
+        "critDmg": 1600
+      },
+      "skills": [
+        "n_slash",
+        "a_backstab",
+        "a_trueblade",
+        "p_follow"
+      ]
+    },
+    {
+      "id": "tempest",
+      "name": "狂岚",
+      "role": "fighter",
+      "element": "tide",
+      "stats": {
+        "hp": 3560,
+        "atk": 630,
+        "def": 248,
+        "speed": 111,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 190,
+        "critDmg": 1600
+      },
+      "skills": [
+        "n_cleave",
+        "a_sweepmost",
+        "a_pierce",
+        "p_double"
+      ]
+    },
+    {
+      "id": "cliff",
+      "name": "断岳",
+      "role": "fighter",
+      "element": "moss",
+      "stats": {
+        "hp": 3620,
+        "atk": 620,
+        "def": 256,
+        "speed": 114,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 190,
+        "critDmg": 1600
+      },
+      "skills": [
+        "n_slash",
+        "a_pierce",
+        "a_execute",
+        "p_avenge"
+      ]
+    },
+    {
+      "id": "ashen",
+      "name": "炎语",
+      "role": "mage",
+      "element": "ember",
+      "stats": {
+        "hp": 2880,
+        "atk": 720,
+        "def": 164,
+        "speed": 94,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 150,
+        "critDmg": 1600
+      },
+      "skills": [
+        "n_bolt",
+        "a_frontmid",
+        "a_meteor",
+        "p_critburn"
+      ]
+    },
+    {
+      "id": "hoar",
+      "name": "霜咏",
+      "role": "mage",
+      "element": "tide",
+      "stats": {
+        "hp": 2940,
+        "atk": 710,
+        "def": 172,
+        "speed": 97,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 150,
+        "critDmg": 1600
+      },
+      "skills": [
+        "n_bolt",
+        "a_blizzard",
+        "a_freeze",
+        "p_mind"
+      ]
+    },
+    {
+      "id": "volt",
+      "name": "雷蚀",
+      "role": "mage",
+      "element": "moss",
+      "stats": {
+        "hp": 3000,
+        "atk": 700,
+        "def": 180,
+        "speed": 100,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 150,
+        "critDmg": 1600
+      },
+      "skills": [
+        "n_bolt",
+        "a_chain",
+        "a_thunder",
+        "p_mark"
+      ]
+    },
+    {
+      "id": "umbra",
+      "name": "蚀月",
+      "role": "mage",
+      "element": "tide",
+      "stats": {
+        "hp": 3060,
+        "atk": 690,
+        "def": 188,
+        "speed": 103,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 150,
+        "critDmg": 1600
+      },
+      "skills": [
+        "n_arrow",
+        "a_plague",
+        "a_venom",
+        "p_phoenix"
+      ]
+    },
+    {
+      "id": "ember2",
+      "name": "星火",
+      "role": "mage",
+      "element": "ember",
+      "stats": {
+        "hp": 3120,
+        "atk": 680,
+        "def": 196,
+        "speed": 106,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 150,
+        "critDmg": 1600
+      },
+      "skills": [
+        "n_arrow",
+        "a_scatter",
+        "a_twin",
+        "a_rainback",
+        "p_eye"
+      ]
+    },
+    {
+      "id": "dew",
+      "name": "晨露",
+      "role": "support",
+      "element": "tide",
+      "stats": {
+        "hp": 3380,
+        "atk": 540,
+        "def": 224,
+        "speed": 96,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 60,
+        "critDmg": 1500
+      },
+      "skills": [
+        "n_chime",
+        "a_heal",
+        "a_cleanse",
+        "p_aurahp"
+      ]
+    },
+    {
+      "id": "vine",
+      "name": "青藤",
+      "role": "support",
+      "element": "moss",
+      "stats": {
+        "hp": 3440,
+        "atk": 530,
+        "def": 232,
+        "speed": 99,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 60,
+        "critDmg": 1500
+      },
+      "skills": [
+        "n_chime",
+        "a_rejuv",
+        "a_bind",
+        "p_roundheal"
+      ]
+    },
+    {
+      "id": "psalm",
+      "name": "祷光",
+      "role": "support",
+      "element": "ember",
+      "stats": {
+        "hp": 3500,
+        "atk": 520,
+        "def": 240,
+        "speed": 102,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 60,
+        "critDmg": 1500
+      },
+      "skills": [
+        "n_chime",
+        "a_heal3",
+        "a_revive",
+        "p_roundshield"
+      ]
+    },
+    {
+      "id": "brook",
+      "name": "流泉",
+      "role": "support",
+      "element": "tide",
+      "stats": {
+        "hp": 3560,
+        "atk": 510,
+        "def": 248,
+        "speed": 105,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 60,
+        "critDmg": 1500
+      },
+      "skills": [
+        "n_chime",
+        "a_haste",
+        "a_heal",
+        "p_endcleanse"
+      ]
+    },
+    {
+      "id": "chime",
+      "name": "钟灵",
+      "role": "support",
+      "element": "moss",
+      "stats": {
+        "hp": 3620,
+        "atk": 500,
+        "def": 256,
+        "speed": 108,
+        "hit": 980,
+        "dodge": 30,
+        "crit": 60,
+        "critDmg": 1500
+      },
+      "skills": [
+        "n_chime",
+        "a_warcry",
+        "a_steal",
+        "a_hush",
+        "p_auraspd"
+      ]
+    }
+  ],
+  "teamA": [
+    {
+      "unit": "guard",
+      "cell": 2
+    },
+    {
+      "unit": "lancer",
+      "cell": 1
+    },
+    {
+      "unit": "blade",
+      "cell": 5
+    },
+    {
+      "unit": "mage",
+      "cell": 7
+    },
+    {
+      "unit": "healer",
+      "cell": 8
+    }
+  ],
+  "teamB": [
+    {
+      "unit": "guard",
+      "cell": 1
+    },
+    {
+      "unit": "guard",
+      "cell": 3
+    },
+    {
+      "unit": "archer",
+      "cell": 5
+    },
+    {
+      "unit": "mage",
+      "cell": 8
+    },
+    {
+      "unit": "healer",
+      "cell": 9
+    }
+  ],
+  "lineups": [
+    {
+      "id": "shields",
+      "name": "双盾慢推",
+      "team": [
+        {
+          "unit": "guard",
+          "cell": 1
+        },
+        {
+          "unit": "guard",
+          "cell": 2
+        },
+        {
+          "unit": "healer",
+          "cell": 7
+        },
+        {
+          "unit": "healer",
+          "cell": 9
+        },
+        {
+          "unit": "mage",
+          "cell": 8
+        }
+      ]
+    },
+    {
+      "id": "rush",
+      "name": "近战速攻",
+      "team": [
+        {
+          "unit": "blade",
+          "cell": 1
+        },
+        {
+          "unit": "blade",
+          "cell": 3
+        },
+        {
+          "unit": "lancer",
+          "cell": 2
+        },
+        {
+          "unit": "lancer",
+          "cell": 5
+        },
+        {
+          "unit": "archer",
+          "cell": 8
+        }
+      ]
+    },
+    {
+      "id": "casters",
+      "name": "后排法系",
+      "team": [
+        {
+          "unit": "guard",
+          "cell": 2
+        },
+        {
+          "unit": "mage",
+          "cell": 7
+        },
+        {
+          "unit": "mage",
+          "cell": 9
+        },
+        {
+          "unit": "archer",
+          "cell": 8
+        },
+        {
+          "unit": "healer",
+          "cell": 5
+        }
+      ]
+    },
+    {
+      "id": "assault",
+      "name": "无治疗强攻",
+      "team": [
+        {
+          "unit": "guard",
+          "cell": 2
+        },
+        {
+          "unit": "blade",
+          "cell": 1
+        },
+        {
+          "unit": "lancer",
+          "cell": 3
+        },
+        {
+          "unit": "archer",
+          "cell": 7
+        },
+        {
+          "unit": "mage",
+          "cell": 9
+        }
+      ]
+    },
+    {
+      "id": "kite",
+      "name": "双弓风筝",
+      "team": [
+        {
+          "unit": "guard",
+          "cell": 1
+        },
+        {
+          "unit": "lancer",
+          "cell": 2
+        },
+        {
+          "unit": "archer",
+          "cell": 7
+        },
+        {
+          "unit": "archer",
+          "cell": 9
+        },
+        {
+          "unit": "healer",
+          "cell": 8
+        }
+      ]
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import {
   dashboardMenu,
   serversMenu,
   rolesMenu,
+  skillsMenu,
   mailMenu,
   activitiesMenu,
   managementMenus,
@@ -39,6 +40,7 @@ const router = createRouter({
       path: "/layout",
       component: () => import("@/layouts/index.vue"),
       children: [
+        { path: skillsMenu.path, name: skillsMenu.name, meta: { ...skillsMenu.meta }, component: () => import("@/views/skills/index.vue") },
         {
           path: dashboardMenu.path,
           name: dashboardMenu.name,

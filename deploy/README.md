@@ -81,6 +81,20 @@ curl -I "http://服务器IP:8767/cdn/manifest.web.json"                     # 20
 手机用移动数据打开 `http://服务器IP:8767`，注册登录，进主城。测试的人都有账号后，把 `configs/prod.yaml` 里的
 `auto_register` 改成 `false` 并 `systemctl restart 2dround-loginhttp`，没有账号的人就进不来了。
 
+## 新服启用艾斯的五目标技能
+
+部署包的 `configs/ace-five-targets.json` 保存了已验收的「燎原」配置，并绑定至五星艾斯的技能 `151101`。第 2 回合起可用，最多命中 5 名敌人，再从中随机选 2 人施加灼痕。该文件使用初始修订号 0。
+
+在初次发布技能的新服，用有技能编辑权限的管理员登录，将会话令牌设为 `ADMIN_TOKEN`，在部署目录提交这份配置。
+
+```sh
+curl --fail-with-body -X PUT http://127.0.0.1:8080/api/skills/storm \
+  -H "Authorization: Bearer ${ADMIN_TOKEN}" -H 'Content-Type: application/json' \
+  --data-binary @configs/ace-five-targets.json
+```
+
+发布成功后，新战斗立即读取这份配置。已有技能发布记录的区服会返回 HTTP 409，可在后台「技能配置」核对当前版本后再决定是否更新。
+
 ## 更新
 
 ```sh

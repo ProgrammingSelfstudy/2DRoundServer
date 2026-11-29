@@ -11,6 +11,7 @@ import (
 
 	"2droundserver/internal/gateway"
 	"2droundserver/internal/proto"
+	"2droundserver/internal/skillbook"
 	"2droundserver/internal/store"
 )
 
@@ -150,6 +151,11 @@ const spiritPos = 41
 
 // fightUnit is one fighter while the script is made.
 type fightUnit struct {
+	publication                            *skillbook.Library
+	book                                   *authoredFight
+	bookIndex                              int
+	bookStats                              map[string]int64
+	career                                 int64
 	guild                                  guildCombatBonus
 	pos, speed, hp, maxHP, atk             int64
 	power, breakLev                        int64
@@ -183,9 +189,10 @@ func (u *fightUnit) gainHP(source *fightUnit, amount int64) {
 
 // fightRound is what the client is sent for one round.
 type fightRound struct {
-	alive []int64         // positions alive at the start (20002)
-	start []proto.Message // what happens at the start: status ticks and their damage (20002)
-	plays []proto.Message // the attacks (20004)
+	skillOpening *skillOpening   // first round of a battle with a published skill
+	alive        []int64         // positions alive at the start (20002)
+	start        []proto.Message // what happens at the start: status ticks and their damage (20002)
+	plays        []proto.Message // the attacks (20004)
 }
 
 func fightStatistics(sim *fightSim, objects []proto.Message) []proto.Message {
@@ -275,6 +282,10 @@ func skillEffect(sid int64) int64 { return sid/100*1000 + sid%100 }
 // active skill with a damage or heal rule, past its first round and its cooldown,
 // and a heal needs someone hurt.
 func (u *fightUnit) usable(sid int64, round int, hurtAllies bool) bool {
+	if s := u.boundSkill(sid); s != nil {
+		last, used := u.lastCast[sid]
+		return s.Kind == "active" && round >= max(1, s.FirstRound) && (!used || round-last > s.Cooldown) && (s.IgnoreControl || !u.book.runtime.Held(u.bookIndex) && u.has("stun") == nil) && u.book.runtime.Useful(u.bookIndex, s)
+	}
 	r, ok := skillTable[sid]
 	if sid/10 == 77030 && !u.kingReady() {
 		return false
@@ -308,11 +319,21 @@ func (u *fightUnit) usable(sid int64, round int, hurtAllies bool) bool {
 // pickSkill is the skill the unit casts in a round: its first usable active skill,
 // else its normal attack (the unit's first skill when none is marked normal).
 func (u *fightUnit) pickSkill(round int, hurtAllies bool) int64 {
+	var best int64
+	var priority int
 	for _, sid := range u.skills {
-		if _, first := initiative.First[sid]; first && u.usable(sid, round, hurtAllies) {
+		if s := u.boundSkill(sid); s != nil && s.Priority > priority && u.usable(sid, round, hurtAllies) {
+			best, priority = sid, s.Priority
+		}
+	}
+	if best != 0 {
+		return best
+	}
+	for _, sid := range u.skills {
+		if _, first := initiative.First[sid]; first && u.boundSkill(sid) == nil && u.usable(sid, round, hurtAllies) {
 			return sid
 		}
-		if sid/10 == 77030 && u.kingReady() {
+		if sid/10 == 77030 && u.boundSkill(sid) == nil && u.kingReady() {
 			return sid
 		}
 	}
@@ -370,6 +391,7 @@ func pickTargets(cands []*fightUnit, r skillRule, rng *rand.Rand) []*fightUnit {
 
 // fightSim is the state while the script is made.
 type fightSim struct {
+	book        *authoredFight
 	orderLocked bool // the acting order for the current round has already been decided
 	units       []fightUnit
 	rng         *rand.Rand
@@ -435,6 +457,9 @@ func sumPct(u *fightUnit, kind string) int64 {
 
 // atkOf is the unit's attack with its attack-up and attack-down statuses on it.
 func atkOf(u *fightUnit) int64 {
+	if u.bookStats != nil {
+		return u.bookStats["atk"]
+	}
 	atk := u.atk * (100 + sumPct(u, "atk_up")) / 100
 	for _, b := range u.buffs {
 		if b.kind == "atk_down" {
@@ -450,6 +475,9 @@ func atkOf(u *fightUnit) int64 {
 // critOf and critRatioOf are the crit chance (per mille) and ratio with the
 // crit-up statuses; a percent of the client is ten per mille.
 func critOf(u *fightUnit) int64 {
+	if u.bookStats != nil {
+		return u.bookStats["crit"]
+	}
 	c := u.crit + 10*sumPct(u, "crit_up")
 	if c > 1000 {
 		c = 1000
@@ -457,7 +485,12 @@ func critOf(u *fightUnit) int64 {
 	return c
 }
 
-func critRatioOf(u *fightUnit) int64 { return u.critRatio + 10*sumPct(u, "crit_dmg_up") }
+func critRatioOf(u *fightUnit) int64 {
+	if u.bookStats != nil {
+		return u.bookStats["critDmg"]
+	}
+	return u.critRatio + 10*sumPct(u, "crit_dmg_up")
+}
 
 // The training camp breaks speed ties by battlefield column, then by power.
 // Cells 1–3 and 10–12 are the two front columns, facing each other.
@@ -481,9 +514,17 @@ func actsBefore(a, b *fightUnit) bool {
 
 // dealtPct and takenPct scale the damage a unit deals and takes (damage-up and
 // damage-reduce statuses; the reduction stops at 90%).
-func dealtPct(u *fightUnit) int64 { return 100 + sumPct(u, "dmg_up") }
+func dealtPct(u *fightUnit) int64 {
+	if u.bookStats != nil {
+		return 100 + u.bookStats["dmgUp"]/10
+	}
+	return 100 + sumPct(u, "dmg_up")
+}
 
 func takenPct(u *fightUnit) int64 {
+	if u.bookStats != nil {
+		return max(10, 100-u.bookStats["dmgDown"]/10)
+	}
 	p := 100 - sumPct(u, "dmg_reduce")
 	if p < 10 {
 		p = 10
@@ -622,7 +663,7 @@ func (f *fightSim) openingPassives() []proto.Message {
 	for i := range f.units {
 		u := &f.units[i]
 		id := u.openingMitigation
-		if id == 0 || u.hp <= 0 {
+		if id == 0 || u.hp <= 0 || u.boundSkill(id) != nil {
 			continue
 		}
 		grade := id - 750100
@@ -643,6 +684,9 @@ func (f *fightSim) openingPassives() []proto.Message {
 				marines = append(marines, ally)
 			}
 			for _, id := range ally.skills {
+				if ally.boundSkill(id) != nil {
+					continue
+				}
 				if isHeatField(id) && id > field {
 					ace, field = ally, id
 				}
@@ -820,6 +864,21 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 	if u.hp <= 0 || len(foes) == 0 {
 		return nil
 	}
+	if authored := u.boundSkill(sid); authored != nil {
+		if authored.Kind == "passive" || !authored.IgnoreControl && (u.book.runtime.Held(u.bookIndex) || u.has("stun") != nil) {
+			return nil
+		}
+		plays := f.bookPlays(f.book.runtime.Cast(u.bookIndex, authored))
+		if len(plays) == 0 {
+			return nil
+		}
+		u.lastCast[sid] = f.round
+		plays[0]["order"] = order
+		return plays[0]
+	}
+	if u.book != nil && u.book.runtime.Held(u.bookIndex) {
+		return nil
+	}
 	ignore, first := initiative.First[sid]
 	if u.has("stun") != nil && !ignore {
 		return nil
@@ -883,6 +942,9 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 			dmg -= dmg * t.guild.resistDamage(rule) / 1000
 			if dmg < 1 {
 				dmg = 1
+			}
+			if t.book != nil {
+				dmg = t.book.runtime.Absorb(t.bookIndex, dmg)
 			}
 			if dmg > t.hp {
 				dmg = t.hp
@@ -958,17 +1020,28 @@ func playFightOpts(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRo
 			f.maxEnemy = m.maxHP
 		}
 	}
+	for _, u := range f.units {
+		if u.publication != nil {
+			f.useSkillBook(u.publication)
+			break
+		}
+	}
 	var rounds []fightRound
 	for len(rounds) < maxRounds && len(f.alive(false)) > 0 && len(f.alive(true)) > 0 {
 		f.round = len(rounds) + 1
 		f.orderLocked = false
 		var r fightRound
 		if f.round == 1 {
+			r.skillOpening = f.skillOpening()
 			r.start = f.openingPassives()
 		} else {
 			r.start = f.startOfRound()
 		}
 		r.start = f.roundSpeedPassives(r.start)
+		if f.book != nil {
+			f.syncBook()
+			r.start = appendBookPlays(r.start, f.bookPlays(f.book.runtime.StartRound(f.round)))
+		}
 		if len(f.alive(false)) == 0 { // a status killed the last monster
 			rounds = append(rounds, r)
 			break
@@ -979,23 +1052,46 @@ func playFightOpts(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRo
 			}
 		}
 		order := append(f.alive(true), f.alive(false)...)
-		priority := map[*fightUnit]bool{}
+		priority := map[*fightUnit]int{}
 		for _, u := range order {
 			sid := u.pickSkill(f.round, f.injured(u.ours))
 			ignore, first := initiative.First[sid]
-			priority[u] = first && (u.has("stun") == nil || ignore)
+			if authored := u.boundSkill(sid); authored != nil {
+				if authored.IgnoreControl || u.has("stun") == nil && !f.book.runtime.Held(u.bookIndex) {
+					priority[u] = authored.Priority
+				}
+			} else if first && (u.has("stun") == nil || ignore) {
+				priority[u] = 1
+			}
 		}
 		sort.SliceStable(order, func(i, j int) bool {
 			if priority[order[i]] != priority[order[j]] {
-				return priority[order[i]]
+				return priority[order[i]] > priority[order[j]]
 			}
 			return actsBefore(order[i], order[j])
 		})
 		f.orderLocked = true
 		for _, u := range order {
+			if f.book != nil {
+				if u.hp <= 0 || len(f.alive(!u.ours)) == 0 {
+					continue
+				}
+				f.syncBook()
+				r.plays = appendBookPlays(r.plays, f.bookPlays(f.book.runtime.Before(u.bookIndex)))
+			}
 			if p := f.act(u, len(r.plays)+2); p != nil {
 				r.plays = append(r.plays, p)
+				if f.book != nil && u.boundSkill(p.Int("skill_bid")) == nil {
+					r.plays = appendBookPlays(r.plays, f.authoredReactions(u, p))
+				}
 			}
+			if f.book != nil {
+				f.syncBook()
+				r.plays = appendBookPlays(r.plays, f.bookPlays(f.book.runtime.After(u.bookIndex)))
+			}
+		}
+		if f.book != nil {
+			r.plays = appendBookPlays(r.plays, f.bookPlays(f.book.runtime.EndRound()))
 		}
 		rounds = append(rounds, r)
 	}
@@ -1021,7 +1117,7 @@ func (f *FightService) teamSideFor(role *store.Role, kind int64, h5 bool) ([]fig
 		return nil, nil, lineup.form, err
 	}
 	team, objects := ownFightSide(role, lineup.form.FormationType, lineup.form.Slots, lineup.byID)
-	return team, objects, lineup.form, nil
+	return team, objects, lineup.form, attachSkillBook(f.Store, team, h5)
 }
 
 // teamFor makes a role's side of a fight from the heroes it puts in the given places.
@@ -1031,7 +1127,7 @@ func (f *FightService) teamFor(role *store.Role, formType int64, formSlots []sto
 		return nil, nil, err
 	}
 	team, objects := buildFightTeam(role, formType, formSlots, playablePartners(heroes, h5))
-	return team, objects, nil
+	return team, objects, attachSkillBook(f.Store, team, h5)
 }
 
 func buildFightTeam(role *store.Role, formType int64, formSlots []store.FormationSlot, heroes []store.Partner) ([]fightUnit, []proto.Message) {
@@ -1098,6 +1194,9 @@ func (f *FightService) fightSetup(role *store.Role, d store.Drama, auto int64, h
 	if f.Rand != nil {
 		rng = f.Rand()
 	}
+	if err := attachSkillBook(f.Store, team, h5); err != nil {
+		return nil, false, nil, nil, err
+	}
 	rounds, won, sim := playFight(team, foes, rng, maxFightRounds)
 	return rounds, won, start, sim, nil
 }
@@ -1134,7 +1233,7 @@ func sideUnits(ownerRID int64, ownerSrv string, slots []store.FormationSlot, for
 			skills = append(skills, proto.Message{"skill_bid": id, "end_round": 0})
 		}
 		u := fightUnit{pos: pos, sex: int64(b2i(initiative.Male[h.BID])), baseSpeed: m.Int("speed"), level: m.Int("lev"), def: m.Int("def"), hp: m.Int("hp"), maxHP: m.Int("hp"), atk: m.Int("atk"), breakLev: m.Int("break_lev"),
-			crit: m.Int("crit_rate") + baseCritRate, critRatio: m.Int("crit_ratio"), camp: int64(info.Camp), skills: sids, ours: ours, guild: guildCombatBonusOf(h), openingMitigation: mitigationSkill(h)}
+			career: int64(info.Type), crit: m.Int("crit_rate") + baseCritRate, critRatio: m.Int("crit_ratio"), camp: int64(info.Camp), skills: sids, ours: ours, guild: guildCombatBonusOf(h), openingMitigation: mitigationSkill(h)}
 		u.addTraining(skillSpeed(sids).plus(wornSpeed(h)))
 		units = append(units, u)
 		objects = append(objects, proto.Message{
@@ -1202,7 +1301,7 @@ func (f *FightService) start(s *gateway.Session, role *store.Role, d store.Drama
 		{13003, proto.Message{"code": 1, "msg": ""}},
 		{20063, proto.Message{"type_list": []proto.Message{}}},
 		{20000, proto.Message{"combat_map": fightMap, "combat_type": combatDrama}},
-		{20027, intro},
+		{20027, withPublishedSkills(intro, rounds)},
 	} {
 		if err := s.Send(m.cmd, m.body); err != nil {
 			return err
@@ -1237,7 +1336,7 @@ func (f *FightService) beginFight(s *gateway.Session, role *store.Role, intro pr
 	}{
 		{20063, proto.Message{"type_list": []proto.Message{}}},
 		{20000, proto.Message{"combat_map": fightMap, "combat_type": fight.combat}},
-		{20027, intro},
+		{20027, withPublishedSkills(intro, fight.rounds)},
 	} {
 		if err := s.Send(m.cmd, m.body); err != nil {
 			return err

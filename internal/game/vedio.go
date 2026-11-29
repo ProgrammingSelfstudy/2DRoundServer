@@ -140,7 +140,7 @@ type replayDetails struct {
 func encodeFightReplay(combat int64, a, b replaySide, intro proto.Message, rounds []fightRound, won bool, now int64, details replayDetails, report proto.Message) (store.Replay, error) {
 	d := replayData{Combat: combat, Won: won}
 	var err error
-	if d.Intro, err = encodeWire(20027, intro); err != nil {
+	if d.Intro, err = encodeWire(20027, withPublishedSkills(intro, rounds)); err != nil {
 		return store.Replay{}, err
 	}
 	if report == nil && details.Sim != nil {

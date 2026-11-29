@@ -1839,7 +1839,7 @@ func (a *atSvc) opp(l atLive) arenaOpp {
 
 // wheel plays the duels: the first of each side fights; the loser is replaced by the next of his team, the winner stays
 // (with full hp again: ours do not carry the hp over), until a side has no one left.
-func (a *atSvc) wheel(mine, theirs []atLive, rng *rand.Rand) (*atPlan, error) {
+func (a *atSvc) wheel(mine, theirs []atLive, rng *rand.Rand, h5 bool) (*atPlan, error) {
 	p := &atPlan{mine: mine, theirs: theirs}
 	i, j := 0, 0
 	for i < len(mine) && j < len(theirs) {
@@ -1852,6 +1852,9 @@ func (a *atSvc) wheel(mine, theirs []atLive, rng *rand.Rand) (*atPlan, error) {
 			return nil, err
 		}
 		mu, mo := sideUnits(mine[i].RID, mine[i].SrvID, ms, mf, mb, true)
+		if err := attachSkillBook(a.st, mu, h5); err != nil {
+			return nil, err
+		}
 		tu, to := sideUnits(theirs[j].RID, theirs[j].SrvID, ts, tf, tb, false)
 		if len(mu) == 0 {
 			i++
@@ -1958,7 +1961,7 @@ func (a *atSvc) challenge(s *gateway.Session, req proto.Message) error {
 		a.mu.Unlock()
 		return err
 	}
-	plan, err := a.wheel(a.lives(c.t), a.lives(foe), a.rng())
+	plan, err := a.wheel(a.lives(c.t), a.lives(foe), a.rng(), isH5RoleSession(s))
 	if err != nil {
 		a.mu.Unlock()
 		return err

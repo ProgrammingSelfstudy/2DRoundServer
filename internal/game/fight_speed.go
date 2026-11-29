@@ -9,6 +9,9 @@ import (
 // The original join rules stack individual instances, refresh a group or select
 // its highest rank. Different groups contribute independently.
 func speedOf(u *fightUnit) int64 {
+	if u.bookStats != nil {
+		return u.bookStats["speed"]
+	}
 	total := speedBonus{Per: u.marineAura}
 	strongest := map[int64]*activeBuff{}
 	var fallbackSlow int64
@@ -73,7 +76,7 @@ func (f *fightSim) injured(side bool) bool {
 
 func familySkill(u *fightUnit, group int64) int64 {
 	for _, id := range u.skills {
-		if id/10 == group {
+		if id/10 == group && u.boundSkill(id) == nil {
 			return id
 		}
 	}

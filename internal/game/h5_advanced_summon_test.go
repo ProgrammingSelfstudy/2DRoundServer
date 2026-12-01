@@ -2,7 +2,6 @@ package game
 
 import (
 	"slices"
-	"sync/atomic"
 	"testing"
 
 	"2droundserver/internal/proto"
@@ -39,13 +38,7 @@ func TestH5AdvancedHeroOdds(t *testing.T) {
 
 func TestH5AdvancedGuaranteeAcrossPaymentsAndLogin(t *testing.T) {
 	original := summonRand
-	var rolls atomic.Int64
-	summonRand = func() float64 {
-		if rolls.Add(1) == 30 {
-			return 0
-		}
-		return h5Advanced.shardChance + (1-h5Advanced.shardChance)/4
-	}
+	summonRand = func() float64 { return 0 }
 	// The gateway cleanup must finish before restoring the shared random source.
 	t.Cleanup(func() { summonRand = original })
 	e := newDungeonEnv(t)
@@ -57,43 +50,56 @@ func TestH5AdvancedGuaranteeAcrossPaymentsAndLogin(t *testing.T) {
 			t.Fatalf("remaining %d, want %d", n, want)
 		}
 	}
-	draw := func(times, kind, want, shards int64) proto.Message {
+	draw := func(times, kind, want int64) []proto.Message {
 		t.Helper()
 		c.send(23201, proto.Message{"group_id": 300, "recruit_type": kind, "times": times})
 		r := c.recv(23201)
-		if r.Int("must_five_num") != want || int64(len(r.Arr("partner_bids"))) != times-shards ||
-			int64(len(r.Arr("partner_chips"))) != shards || int64(len(r.Arr("rewards"))) != times {
+		bids := r.Arr("partner_bids")
+		if r.Int("must_five_num") != want || int64(len(bids)) != times ||
+			len(r.Arr("partner_chips")) != 0 || int64(len(r.Arr("rewards"))) != times {
 			t.Fatalf("draw size %d, expected remaining %d: %v", times, want, r)
 		}
-		c.recv(11001)
+		for _, bid := range bids {
+			if bid.Int("init_star") != 5 {
+				t.Fatalf("expected a five-star hero: %v", bid)
+			}
+		}
+		if push := c.recv(11001); int64(len(push.Arr("partners"))) != times {
+			t.Fatalf("expected %d heroes in the roster push: %v", times, push)
+		}
 		c.recv(10302)
 		c.recv(10500)
 		if kind == summonFree {
-			c.recv(23202)
+			if free := c.recv(23202); free.Int("free_times") != 0 {
+				t.Fatalf("free summon was not consumed: %v", free)
+			}
 		}
-		return r
+		return bids
 	}
 	state(30)
-	draw(1, summonFree, 29, 0)
+	draw(1, summonFree, 29)
 	summonRefusal(c, proto.Message{"group_id": 300, "recruit_type": summonItem, "times": 10}, 12745)
 	state(29)
-	e.give(c, role, map[int64]int64{summonTable[300].ItemOnce[0][0]: 36})
-	draw(10, summonItem, 19, 0)
-	draw(10, summonItem, 9, 0)
-	for n := int64(8); n >= 3; n-- {
-		draw(1, summonItem, n, 0)
+	if err := e.st.Exchange(role.RID, nil, nil, map[int64]int64{3: 220}, nil); err != nil {
+		t.Fatal(err)
+	}
+	draw(1, summonExchange, 28)
+	if assets, err := e.st.RoleAssets(role.RID); err != nil || assets[3] != 0 || assets[22] != 5000 || assets[23] != 40 {
+		t.Fatalf("summon charge and currency bonus: %v (%v)", assets, err)
+	}
+	e.give(c, role, map[int64]int64{summonTable[300].ItemOnce[0][0]: 35})
+	draw(10, summonItem, 18)
+	draw(10, summonItem, 8)
+	for n := int64(7); n >= 3; n-- {
+		draw(1, summonItem, n)
 	}
 	c.c.Close()
 	c = loginDungeonRole(e, "h5pool", role)
 	state(3)
-	result := draw(10, summonItem, 24, 1)
-	if shard := result.Arr("rewards")[2]; shard.Int("base_id") != 24700 || shard.Int("num") != 20 {
-		t.Fatalf("due guarantee replaced the shard at draw 3: %v", result)
-	}
-	for i, b := range result.Arr("partner_bids") {
-		if b.Int("init_star") != 5 || slices.Contains(h5Advanced.rareHeroes, b.Int("partner_bid")) != (i == 2) {
-			t.Fatalf("hero %d of nine: %v", i+1, b)
+	for i, b := range draw(10, summonItem, 23) {
+		if slices.Contains(h5Advanced.rareHeroes, b.Int("partner_bid")) != (i == 2) {
+			t.Fatalf("unexpected rarity at draw %d: %v", 28+i, b)
 		}
 	}
-	state(24)
+	state(23)
 }

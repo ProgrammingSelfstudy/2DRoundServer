@@ -104,7 +104,7 @@ func summonRefusal(c *client, req proto.Message, want uint16) proto.Message {
 
 func TestSummonRefusalsByPlatform(t *testing.T) {
 	oldRand := summonRand
-	summonRand = func() float64 { return h5Advanced.shardChance + (1-h5Advanced.shardChance)/4 }
+	summonRand = func() float64 { return 0.99 }
 	t.Cleanup(func() { summonRand = oldRand })
 	for _, tc := range []struct {
 		platform      string
@@ -171,11 +171,12 @@ func TestH5SummonConvertsLowStarDraws(test *testing.T) {
 		cmd                uint16
 		kind, group, camp  int64
 		ticket, hero, chip int64
+		currency           sellGain
 		count              int64
 		roll               float64
 	}{
-		{name: "normal diamonds", cmd: 23201, kind: summonExchange, group: 300, hero: 10301, chip: 24700, count: 20},
-		{name: "normal free", cmd: 23201, kind: summonFree, group: 300, hero: 10301, chip: 24700, count: 20},
+		{name: "basic free", cmd: 23201, kind: summonFree, group: 100, hero: 10101, chip: 24500, count: 5},
+		{name: "friendship", cmd: 23201, kind: summonItem, group: 200, currency: sellGain{14, 100}, hero: 10201, chip: 24600, count: 10},
 		{name: "elite scroll", cmd: 23231, kind: eliteScrollType, group: eliteGroup, ticket: 10408, hero: 10301, chip: 24700, count: 20, roll: 0.999},
 		{name: "limited free", cmd: 23217, kind: timeSummonFree, group: 100, camp: 14012, hero: 10404, chip: 24803, count: 30, roll: 0.06},
 		{name: "limited ticket", cmd: 23217, kind: timeSummonItem, group: 100, camp: 14012, ticket: 10407, hero: 10404, chip: 24803, count: 30, roll: 0.06},
@@ -187,14 +188,14 @@ func TestH5SummonConvertsLowStarDraws(test *testing.T) {
 			if tc.camp != 0 {
 				env.addActivity(test, store.Activity{SrvID: role.SrvID, CampID: tc.camp, BID: 91193, Status: 1, Spec: actSpecJSON(test, false)})
 			}
-			var gems, tickets map[int64]int64
-			if tc.cmd == 23201 && tc.kind == summonExchange {
-				gems = map[int64]int64{3: 220}
+			var funds, tickets map[int64]int64
+			if tc.currency.ID != 0 {
+				funds = map[int64]int64{tc.currency.ID: tc.currency.Amount}
 			}
 			if tc.ticket != 0 {
 				tickets = map[int64]int64{tc.ticket: 1}
 			}
-			if err := env.st.Exchange(role.RID, nil, nil, gems, tickets); err != nil {
+			if err := env.st.Exchange(role.RID, nil, nil, funds, tickets); err != nil {
 				test.Fatal(err)
 			}
 			seeds := make([]store.PartnerSeed, heroListMax)
@@ -250,20 +251,23 @@ func TestH5SummonConvertsLowStarDraws(test *testing.T) {
 			if heroes, err := env.st.PartnersOf(role.RID); err != nil || len(heroes) != len(seeds) {
 				test.Fatalf("roster size after shard draw: %d (%v)", len(heroes), err)
 			}
-			if assets, err := env.st.RoleAssets(role.RID); err != nil || assets[3] != 0 || gems != nil && (assets[22] != 5000 || assets[23] != 20) {
-				test.Fatalf("summon charge and currency bonus: %v (%v)", assets, err)
+			if tc.currency.ID != 0 {
+				if assets, err := env.st.RoleAssets(role.RID); err != nil || assets[tc.currency.ID] != 0 {
+					test.Fatalf("summon currency balance: %v (%v)", assets, err)
+				}
 			}
 			if tc.kind == summonFree && !freeUsed {
 				test.Fatal("shard-only draw did not consume the free summon")
 			}
-			if tc.cmd == 23201 && result.Int("must_five_num") != int64(h5Advanced.Pity) {
-				test.Fatalf("shard-only draw changed pity: %v", result)
+			if tc.cmd == 23201 && result.Int("must_five_num") != 0 {
+				test.Fatalf("unexpected advanced pity for group %d: %v", tc.group, result)
 			}
 		})
 	}
 }
 
 func TestH5SummonMixedDrawUsesSlotsOnlyForHeroes(test *testing.T) {
+	const ticket, hero, shard = 10401, 50510, 24500
 	cli, st, rid := newSummonClient(test, store.PlatformH5)
 	seeds := make([]store.PartnerSeed, heroListMax-1)
 	for idx := range seeds {
@@ -272,7 +276,7 @@ func TestH5SummonMixedDrawUsesSlotsOnlyForHeroes(test *testing.T) {
 	if _, err := st.Summon(rid, store.SummonResult{Seeds: seeds}); err != nil {
 		test.Fatal(err)
 	}
-	if err := st.Exchange(rid, nil, nil, nil, map[int64]int64{10403: 10}); err != nil {
+	if err := st.Exchange(rid, nil, nil, nil, map[int64]int64{ticket: 10}); err != nil {
 		test.Fatal(err)
 	}
 	oldRand, draws := summonRand, 0
@@ -284,21 +288,21 @@ func TestH5SummonMixedDrawUsesSlotsOnlyForHeroes(test *testing.T) {
 		return 0
 	}
 	test.Cleanup(func() { summonRand = oldRand })
-	cli.send(23201, proto.Message{"group_id": 300, "times": 10, "recruit_type": summonItem})
+	cli.send(23201, proto.Message{"group_id": 100, "times": 10, "recruit_type": summonItem})
 	result := cli.recv(23201)
 	bids := result.Arr("partner_bids")
-	if result.Int("times") != 10 || len(bids) != 1 || bids[0].Int("partner_bid") != 50514 || len(result.Arr("partner_chips")) != 9 {
+	if result.Int("times") != 10 || len(bids) != 1 || bids[0].Int("partner_bid") != hero || len(result.Arr("partner_chips")) != 9 {
 		test.Fatalf("mixed draw result: %v", result)
 	}
-	if heroes := cli.recv(11001).Arr("partners"); len(heroes) != 1 || heroes[0].Int("bid") != 50514 {
+	if heroes := cli.recv(11001).Arr("partners"); len(heroes) != 1 || heroes[0].Int("bid") != hero {
 		test.Fatalf("mixed draw roster push: %v", heroes)
 	}
 	cli.recv(10302)
 	cli.recv(10500)
-	if heroes, err := st.PartnersOf(rid); err != nil || len(heroes) != heroListMax || heroes[len(heroes)-1].BID != 50514 {
+	if heroes, err := st.PartnersOf(rid); err != nil || len(heroes) != heroListMax || heroes[len(heroes)-1].BID != hero {
 		test.Fatalf("mixed draw roster size: %d (%v)", len(heroes), err)
 	}
-	if items, err := st.RoleItems(rid); err != nil || items[24700] != 9*20 || items[10403] != 0 {
+	if items, err := st.RoleItems(rid); err != nil || items[shard] != 9*5 || items[ticket] != 0 {
 		test.Fatalf("mixed draw inventory: %v (%v)", items, err)
 	}
 }

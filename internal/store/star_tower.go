@@ -6,24 +6,111 @@ import (
 )
 
 // StarTower is a role's progress in the star tower.
-type StarTower struct{ RID, MaxTower, ClearedAt, Day, Used, Bought int64 }
+type StarTower struct{ RID, MaxTower, ClearedAt, Day, Used, Bought, Stamina int64 }
+
+const TowerStartingStamina = 60
 
 // StarTowerOf reads it (the zero state for a role that never climbed).
 func (s *Store) StarTowerOf(rid int64) (*StarTower, error) {
-	t := &StarTower{RID: rid}
-	err := s.db.QueryRow(`SELECT max_tower,cleared_at,day,used,bought FROM star_tower WHERE rid=?`, rid).Scan(&t.MaxTower, &t.ClearedAt, &t.Day, &t.Used, &t.Bought)
+	t := &StarTower{RID: rid, Stamina: TowerStartingStamina}
+	err := s.db.QueryRow(`SELECT max_tower,cleared_at,day,used,bought,stamina FROM star_tower WHERE rid=?`, rid).Scan(&t.MaxTower, &t.ClearedAt, &t.Day, &t.Used, &t.Bought, &t.Stamina)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, nil
 	}
 	return t, err
 }
 
-// SaveStarTower writes it.
+// SaveStarTower imports progress without replacing the separately settled stamina balance.
 func (s *Store) SaveStarTower(t *StarTower) error {
 	_, err := s.db.Exec(`INSERT INTO star_tower(rid,max_tower,cleared_at,day,used,bought) VALUES(?,?,?,?,?,?)
 		ON CONFLICT(rid) DO UPDATE SET max_tower=excluded.max_tower,cleared_at=excluded.cleared_at,day=excluded.day,used=excluded.used,bought=excluded.bought`,
 		t.RID, t.MaxTower, t.ClearedAt, t.Day, t.Used, t.Bought)
 	return err
+}
+
+// SpendTowerStamina charges a playable floor at fight start. When sweeping, the
+// caller also settles the loot inside this transaction and requires a cleared floor.
+func (s *Store) SpendTowerStamina(rid, requiredClears int64, assets, items map[int64]int64) (*StarTower, error) {
+	var state *StarTower
+	err := s.withTransaction(func(scoped *Store, tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO star_tower(rid) VALUES(?) ON CONFLICT(rid) DO NOTHING`, rid); err != nil {
+			return err
+		}
+		result, err := tx.Exec(`UPDATE star_tower SET stamina=stamina-1 WHERE rid=? AND stamina>=1 AND max_tower>=?`, rid, requiredClears)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			return ErrConflict
+		}
+		if err := creditTx(tx, rid, assets, items); err != nil {
+			return err
+		}
+		state, err = scoped.StarTowerOf(rid)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+// WinTowerFloor only grants the first-clear loot and stage stamina to the
+// transaction that actually advanced the highest cleared floor.
+func (s *Store) WinTowerFloor(rid, floor, at, bonus int64, assets, items, firstAssets, firstItems map[int64]int64) (*StarTower, bool, error) {
+	var state *StarTower
+	var first bool
+	err := s.withTransaction(func(scoped *Store, tx *sql.Tx) error {
+		result, err := tx.Exec(`UPDATE star_tower SET max_tower=?,cleared_at=?,stamina=stamina+? WHERE rid=? AND max_tower=?`, floor, at, bonus, rid, floor-1)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		first = n == 1
+		if first {
+			if err := creditTx(tx, rid, firstAssets, firstItems); err != nil {
+				return err
+			}
+		}
+		if err := creditTx(tx, rid, assets, items); err != nil {
+			return err
+		}
+		state, err = scoped.StarTowerOf(rid)
+		return err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return state, first, nil
+}
+
+// BuyTowerStamina checks the quoted purchase index while debiting the diamonds.
+func (s *Store) BuyTowerStamina(rid, day, expected int64, assets, items map[int64]int64) (*StarTower, error) {
+	var state *StarTower
+	err := s.withTransaction(func(scoped *Store, tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO star_tower(rid) VALUES(?) ON CONFLICT(rid) DO NOTHING`, rid); err != nil {
+			return err
+		}
+		result, err := tx.Exec(`UPDATE star_tower SET stamina=stamina+1,day=?,bought=? WHERE rid=? AND day<=? AND (CASE WHEN day=? THEN bought ELSE 0 END)=?`, day, expected+1, rid, day, day, expected)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			return ErrConflict
+		}
+		if err := spendTx(tx, rid, assets, items); err != nil {
+			return err
+		}
+		state, err = scoped.StarTowerOf(rid)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return state, nil
 }
 
 // TowerRow is a role and its highest floor.

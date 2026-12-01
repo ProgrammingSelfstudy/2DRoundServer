@@ -19,7 +19,11 @@ import (
 //go:embed data/star_tower.json
 var starTowerJSON []byte
 
-const combatStarTower = 7 // BattleConst.Fight_Type.StarTower
+const (
+	combatStarTower   = 7 // BattleConst.Fight_Type.StarTower
+	towerStageSize    = 10
+	towerStageStamina = 15
+)
 
 // towerMonster is a monster of a floor, stored as [bid, name, career, camp, lev, head].
 type towerMonster struct {
@@ -103,12 +107,12 @@ func towerVipBuys(vip int) int64 {
 	return v[min(max(vip, 0), len(v)-1)]
 }
 
-// towerCount brings a role's day up to date (it turns at 5:00) and says how many challenges are left.
-func towerCount(t *store.StarTower, now time.Time) int64 {
-	if day := summonDay(now); t.Day != day {
-		t.Day, t.Used, t.Bought = day, 0, 0
+// The purchase allowance resets at 05:00. Unspent stamina carries over.
+func towerBought(t *store.StarTower, now time.Time) int64 {
+	if t.Day == summonDay(now) {
+		return t.Bought
 	}
-	return max(0, towerCfg.Free+t.Bought-t.Used)
+	return 0
 }
 
 func towerGains(lists ...[][]int64) [][2]int64 {
@@ -127,11 +131,7 @@ func awardMessages(list [][2]int64) []proto.Message {
 	return out
 }
 
-// RegisterStarTower registers the star tower: 11320 the state, 11321 buy a challenge, 11322 climb a floor (the
-// result comes as 11323), 11324 sweep a cleared floor, 11325 the floor's best replays, 11327 the top
-// three, 11328 take a milestone reward. A floor is fought like a campaign dungeon, but with the heroes' own
-// attack; the first win of a floor is free, every other fight or sweep takes one of the day's challenges
-// (2 free, 3 or more bought with gems). Our rules, not captured.
+// RegisterStarTower registers the prison's challenges, stamina, floor records and milestone prizes.
 func RegisterStarTower(r *gateway.Router, st *store.Store) {
 	fights := fightServiceOf(st)
 	rngOf := func() *rand.Rand {
@@ -158,81 +158,109 @@ func RegisterStarTower(r *gateway.Router, st *store.Store) {
 		}
 		return out, nil
 	}
-	// open: the level the tower is for
-	open := func(s *gateway.Session) (*store.Role, *store.StarTower, bool, error) {
+	// open loads the current role and its seabed prison state.
+	open := func(s *gateway.Session) (*store.Role, *store.StarTower, error) {
 		role := s.Role()
 		if role == nil {
-			return nil, nil, false, nil
+			return nil, nil, nil
 		}
 		fresh, err := st.RoleByID(role.RID)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, err
 		}
 		t, err := st.StarTowerOf(role.RID)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, err
 		}
-		towerCount(t, s.Now())
-		return fresh, t, int64(fresh.Lev) >= towerCfg.OpenLev, nil
+		return fresh, t, nil
 	}
 	r.Handle(11320, func(s *gateway.Session, _ proto.Message) error {
-		role, t, ok, err := open(s)
+		role, t, err := open(s)
 		if role == nil || err != nil {
 			return err
-		}
-		if !ok {
-			return s.Send(11320, proto.Message{"result": 0, "msg": "角色" + strconv.FormatInt(towerCfg.OpenLev, 10) + "级开启试练塔", "max_tower": 0, "count": 0, "buy_count": 0, "award_list": []proto.Message{}})
 		}
 		list, err := milestoneList(role.RID, t)
 		if err != nil {
 			return err
 		}
-		return s.Send(11320, proto.Message{"result": 1, "msg": "", "max_tower": t.MaxTower, "count": towerCount(t, s.Now()), "buy_count": t.Bought, "award_list": list})
+		return s.Send(11320, proto.Message{"result": 1, "msg": "", "max_tower": t.MaxTower, "count": t.Stamina, "buy_count": towerBought(t, s.Now()), "award_list": list})
 	})
 	r.Handle(11321, func(s *gateway.Session, _ proto.Message) error {
-		role, t, ok, err := open(s)
+		role, t, err := open(s)
 		if role == nil || err != nil {
 			return err
 		}
 		refuse := func(msg string) error {
-			return s.Send(11321, proto.Message{"result": 0, "msg": msg, "count": towerCount(t, s.Now()), "buy_count": t.Bought})
+			return s.Send(11321, proto.Message{"result": 0, "msg": msg, "count": t.Stamina, "buy_count": towerBought(t, s.Now())})
 		}
-		switch {
-		case !ok:
-			return refuse("等级不足")
-		case int(t.Bought) >= len(towerCfg.Buys) || t.Bought >= towerVipBuys(role.VIPLev):
+		bought := towerBought(t, s.Now())
+		if int(bought) >= len(towerCfg.Buys) || bought >= towerVipBuys(role.VIPLev) {
 			return refuse("今日购买次数已达上限")
 		}
-		price := towerCfg.Buys[t.Bought]
+		price := towerCfg.Buys[bought]
 		spendA, spendI := map[int64]int64{}, map[int64]int64{}
 		splitGains(guildGains(pairsOf(price.Expend)), 1, spendA, spendI)
-		if err := st.Exchange(role.RID, spendA, spendI, map[int64]int64{}, map[int64]int64{}); errors.Is(err, store.ErrConflict) {
+		updated, err := st.BuyTowerStamina(role.RID, summonDay(s.Now()), bought, spendA, spendI)
+		if errors.Is(err, store.ErrConflict) {
+			t, err = st.StarTowerOf(role.RID)
+			if err != nil {
+				return err
+			}
+			if towerBought(t, s.Now()) != bought {
+				return refuse("购买次数已更新，请重试")
+			}
 			return refuse("钻石不足")
-		} else if err != nil {
+		}
+		if err != nil {
 			return err
 		}
-		t.Bought++
-		if err := st.SaveStarTower(t); err != nil {
-			return err
-		}
+		t = updated
 		if err := sendAssets(s, st, role.RID); err != nil {
 			return err
 		}
-		return s.Send(11321, proto.Message{"result": 1, "msg": "购买成功", "count": towerCount(t, s.Now()), "buy_count": t.Bought})
+		return s.Send(11321, proto.Message{"result": 1, "msg": "体力 +1", "count": t.Stamina, "buy_count": towerBought(t, s.Now())})
 	})
-	// pay what a won floor gives and tell the client (11323)
-	finish := func(s *gateway.Session, role *store.Role, floor towerFloor, first bool, t *store.StarTower, report *towerReport) error {
+	// Commit the balance, progression and loot before reporting a win or sweep.
+	finish := func(s *gateway.Session, role *store.Role, floor towerFloor, report *towerReport) error {
 		gains := towerGains(floor.Award)
-		var firstGains [][2]int64
-		if first {
-			firstGains = towerGains(floor.First, floor.First2)
-		}
 		ga, gi := map[int64]int64{}, map[int64]int64{}
-		splitGains(guildGains(append(append([][2]int64{}, gains...), firstGains...)), 1, ga, gi)
-		if err := st.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
-			return err
+		splitGains(guildGains(gains), 1, ga, gi)
+		var t *store.StarTower
+		var first bool
+		var firstGains [][2]int64
+		var err error
+		if report == nil {
+			t, err = st.SpendTowerStamina(role.RID, floor.Lev, ga, gi)
+			if errors.Is(err, store.ErrConflict) {
+				t, err = st.StarTowerOf(role.RID)
+				if err != nil {
+					return err
+				}
+				return s.Send(11324, proto.Message{"result": 0, "msg": "体力不足", "count": t.Stamina, "buy_count": towerBought(t, s.Now())})
+			}
+			if err != nil {
+				return err
+			}
+			if err := s.Send(11324, proto.Message{"result": 1, "msg": "", "count": t.Stamina, "buy_count": towerBought(t, s.Now())}); err != nil {
+				return err
+			}
+		} else {
+			firstGains = towerGains(floor.First, floor.First2)
+			fa, fi := map[int64]int64{}, map[int64]int64{}
+			splitGains(guildGains(firstGains), 1, fa, fi)
+			var bonus int64
+			if floor.Lev%towerStageSize == 0 {
+				bonus = towerStageStamina
+			}
+			t, first, err = st.WinTowerFloor(role.RID, floor.Lev, s.Now().Unix(), bonus, ga, gi, fa, fi)
+			if err != nil {
+				return err
+			}
+			if !first {
+				firstGains = nil
+			}
 		}
-		result := proto.Message{"result": 1, "max_tower": t.MaxTower, "tower": floor.Lev, "timer": 0, "count": towerCount(t, s.Now()),
+		result := proto.Message{"result": 1, "max_tower": t.MaxTower, "tower": floor.Lev, "timer": 0, "count": t.Stamina,
 			"first_award": awardMessages(firstGains), "award": awardMessages(gains), "target_role_name": floor.Name,
 			"hurt_statistics": []proto.Message{}, "replay_id": 0, "is_skip": b2i(report == nil)}
 		if report != nil {
@@ -260,27 +288,21 @@ func RegisterStarTower(r *gateway.Router, st *store.Store) {
 		return s.Send(11329, proto.Message{"award_list": changed})
 	}
 	r.Handle(11322, func(s *gateway.Session, req proto.Message) error {
-		role, t, ok, err := open(s)
+		role, t, err := open(s)
 		if role == nil || err != nil {
 			return err
 		}
 		refuse := func(msg string) error { return s.Send(11322, proto.Message{"result": 0, "msg": msg}) }
 		n := req.Int("tower")
 		switch {
-		case !ok:
-			return refuse("等级不足")
 		case fights.hasFight(s, role.RID):
 			return refuse("当前正在战斗")
 		case n < 1 || n > int64(len(towerCfg.Floors)) || n > t.MaxTower+1:
 			return refuse("请先通关前面的层数")
 		}
 		floor := towerCfg.Floors[n-1]
-		first := n > t.MaxTower
-		if !first {
-			if towerCount(t, s.Now()) <= 0 {
-				return refuse("挑战次数不足")
-			}
-			t.Used++
+		if t.Stamina < 1 {
+			return refuse("体力不足")
 		}
 		team, objects, form, err := fights.teamSideFor(role, formStarTower, isH5RoleSession(s))
 		if err != nil {
@@ -302,16 +324,16 @@ func RegisterStarTower(r *gateway.Router, st *store.Store) {
 		if len(rounds) == 0 {
 			return refuse("该层暂无可挑战的守卫")
 		}
-		if !first {
-			if err := st.SaveStarTower(t); err != nil {
-				return err
-			}
-		}
 		intro := proto.Message{
 			"combat_type": combatStarTower, "formation": []proto.Message{{"group": 1, "formation_type": form.FormationType, "formation_lev": 1}, {"group": 2, "formation_type": 1, "formation_lev": 1}},
 			"objects": objects, "is_auto": 0, "current_wave": 1, "total_wave": 1, "play_speed": 1, "extra_args": []proto.Message{{"param": n}}, "string_ext_args": []proto.Message{},
 			"a_object_num": len(team), "actor_role_name": role.Name, "target_role_name": floor.Name, "suppress": 0, "halo_list": []proto.Message{},
 			"hallows_list": []proto.Message{{"group": 1, "max": 3, "val": 0}, {"group": 2, "max": 3, "val": 0}},
+		}
+		if _, err := st.SpendTowerStamina(role.RID, n-1, nil, nil); errors.Is(err, store.ErrConflict) {
+			return refuse("体力不足")
+		} else if err != nil {
+			return err
 		}
 		if err := questEvent(s, st, role.RID, evtStarTower, 1); err != nil {
 			return err
@@ -336,53 +358,33 @@ func RegisterStarTower(r *gateway.Router, st *store.Store) {
 				log.Printf("star tower: could not encode replay: %v", err)
 			}
 			report.replay = replay
-			fresh, err := st.StarTowerOf(role.RID)
-			if err != nil {
-				return err
-			}
-			count := towerCount(fresh, now)
 			if !won {
-				result := proto.Message{"result": 2, "max_tower": fresh.MaxTower, "tower": n, "count": count, "first_award": []proto.Message{},
+				fresh, err := st.StarTowerOf(role.RID)
+				if err != nil {
+					return err
+				}
+				result := proto.Message{"result": 2, "max_tower": fresh.MaxTower, "tower": n, "count": fresh.Stamina, "first_award": []proto.Message{},
 					"award": []proto.Message{}, "target_role_name": floor.Name, "replay_id": 0, "is_skip": 0}
 				report.apply(st, result)
 				return s.Send(11323, result)
 			}
-			wasFirst := n > fresh.MaxTower
-			if wasFirst {
-				fresh.MaxTower, fresh.ClearedAt = n, now.Unix()
-				if err := st.SaveStarTower(fresh); err != nil {
-					return err
-				}
-			}
-			return finish(s, role, floor, wasFirst, fresh, report)
+			return finish(s, role, floor, report)
 		}
 		return fights.beginFight(s, role, intro, fight)
 	})
 	r.Handle(11324, func(s *gateway.Session, req proto.Message) error {
-		role, t, ok, err := open(s)
+		role, t, err := open(s)
 		if role == nil || err != nil {
 			return err
 		}
 		refuse := func(msg string) error {
-			return s.Send(11324, proto.Message{"result": 0, "msg": msg, "count": towerCount(t, s.Now()), "buy_count": t.Bought})
+			return s.Send(11324, proto.Message{"result": 0, "msg": msg, "count": t.Stamina, "buy_count": towerBought(t, s.Now())})
 		}
 		n := req.Int("tower")
-		switch {
-		case !ok:
-			return refuse("等级不足")
-		case n < 1 || n > t.MaxTower:
+		if n < 1 || n > t.MaxTower {
 			return refuse("通关后才能扫荡")
-		case towerCount(t, s.Now()) <= 0:
-			return refuse("挑战次数不足")
 		}
-		t.Used++
-		if err := st.SaveStarTower(t); err != nil {
-			return err
-		}
-		if err := s.Send(11324, proto.Message{"result": 1, "msg": "", "count": towerCount(t, s.Now()), "buy_count": t.Bought}); err != nil {
-			return err
-		}
-		return finish(s, role, towerCfg.Floors[n-1], false, t, nil)
+		return finish(s, role, towerCfg.Floors[n-1], nil)
 	})
 	r.Handle(11325, func(s *gateway.Session, req proto.Message) error {
 		role := s.Role()
@@ -415,14 +417,11 @@ func RegisterStarTower(r *gateway.Router, st *store.Store) {
 		return s.Send(11327, proto.Message{"rank_lists": out})
 	})
 	r.Handle(11328, func(s *gateway.Session, req proto.Message) error {
-		role, t, ok, err := open(s)
+		role, t, err := open(s)
 		if role == nil || err != nil {
 			return err
 		}
 		refuse := func(msg string) error { return s.Send(11328, proto.Message{"result": 0, "msg": msg}) }
-		if !ok {
-			return refuse("等级不足")
-		}
 		for _, m := range towerCfg.Milestones {
 			if m.ID != req.Int("id") {
 				continue

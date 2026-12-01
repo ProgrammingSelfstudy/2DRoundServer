@@ -44,24 +44,28 @@ func towerEnv(t *testing.T) (*env, *client, *store.Role) {
 	return e, c, role
 }
 
-func TestStarTowerLevelGate(t *testing.T) {
+func TestStarTowerOpenAtLevelOne(t *testing.T) {
 	e := newDungeonEnv(t)
-	c, _ := e.enter("ua", "新手")
+	c, role := e.enter("ua", "新手")
 	c.send(11320, proto.Message{})
-	if r := c.waitFor(11320); r.Int("result") != 0 {
-		t.Fatalf("level 1: %v", r)
+	if r := c.waitFor(11320); r.Int("result") != 1 || r.Int("count") != store.TowerStartingStamina {
+		t.Fatalf("level 1 state: %v", r)
+	}
+	if _, err := starterGrant(e.st, role); err != nil {
+		t.Fatal(err)
 	}
 	c.send(11322, proto.Message{"tower": 1})
-	if r := c.waitFor(11322); r.Int("result") != 0 {
+	if r := c.waitFor(11322); r.Int("result") != 1 {
 		t.Fatalf("level 1 climbs: %v", r)
 	}
+	c.waitFor(20027)
 }
 
 func TestStarTowerClimb(t *testing.T) {
 	e, c, role := towerEnv(t)
 	c.send(11320, proto.Message{})
 	info := c.waitFor(11320)
-	if info.Int("result") != 1 || info.Int("max_tower") != 0 || info.Int("count") != 2 || len(info.Arr("award_list")) != 350 {
+	if info.Int("result") != 1 || info.Int("max_tower") != 0 || info.Int("count") != store.TowerStartingStamina || len(info.Arr("award_list")) != 350 {
 		t.Fatalf("11320: %v", info)
 	}
 	c.send(11322, proto.Message{"tower": 2}) // the floors go one by one
@@ -99,7 +103,7 @@ func TestStarTowerClimb(t *testing.T) {
 	}
 	tw, _ := e.st.StarTowerOf(role.RID)
 	if res.Int("result") == 1 {
-		if tw.MaxTower != 1 || len(res.Arr("first_award")) != 1 || len(res.Arr("award")) != 2 || res.Int("count") != 2 { // the first win costs nothing
+		if tw.MaxTower != 1 || len(res.Arr("first_award")) != 1 || len(res.Arr("award")) != 2 || res.Int("count") != store.TowerStartingStamina-1 {
 			t.Fatalf("a win: %v %+v", res, tw)
 		}
 	} else if tw.MaxTower != 0 {
@@ -195,7 +199,7 @@ func TestStarTowerReplayUsesRecordedRoundsAndStatistics(t *testing.T) {
 	}
 	after, _ := e.st.RoleAssets(role.RID)
 	progress, _ := e.st.StarTowerOf(role.RID)
-	if !reflect.DeepEqual(before, after) || progress.MaxTower != 1 || progress.Used != 0 {
+	if !reflect.DeepEqual(before, after) || progress.MaxTower != 1 || progress.Stamina != store.TowerStartingStamina-1 {
 		t.Fatalf("playback changed the player's assets or progress: %+v", progress)
 	}
 }
@@ -229,7 +233,7 @@ func TestStarTowerDefeatKeepsStatisticsWithoutSettingARecord(t *testing.T) {
 	}
 	c.waitFor(20027)
 	_, defeat := playTowerScript(c, 11323)
-	if defeat.Int("result") != 2 || len(defeat.Arr("hurt_statistics")) != 2 || defeat.Int("replay_id") <= 0 || defeat.Int("max_tower") != limit-1 {
+	if defeat.Int("result") != 2 || len(defeat.Arr("hurt_statistics")) != 2 || defeat.Int("replay_id") <= 0 || defeat.Int("max_tower") != limit-1 || defeat.Int("count") != store.TowerStartingStamina-1 {
 		t.Fatalf("defeat must keep its report without clearing the floor: %v", defeat)
 	}
 	c.send(11325, proto.Message{"tower": limit})
@@ -252,6 +256,12 @@ func TestStarTowerSweepBuyMilestoneAndRank(t *testing.T) {
 	if err := e.st.SaveStarTower(&store.StarTower{RID: role.RID, MaxTower: 12, ClearedAt: 5}); err != nil {
 		t.Fatal(err)
 	}
+	// Leave two points to exercise the zero-balance and purchase paths.
+	for i := 2; i < store.TowerStartingStamina; i++ {
+		if _, err := e.st.SpendTowerStamina(role.RID, 0, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c.send(11324, proto.Message{"tower": 13})
 	if r := c.waitFor(11324); r.Int("result") != 0 {
 		t.Fatalf("sweep of an uncleared floor: %v", r)
@@ -272,6 +282,10 @@ func TestStarTowerSweepBuyMilestoneAndRank(t *testing.T) {
 	c.send(11324, proto.Message{"tower": 3})
 	if r := c.waitFor(11324); r.Int("result") != 0 {
 		t.Fatalf("out of challenges: %v", r)
+	}
+	c.send(11322, proto.Message{"tower": 13})
+	if r := c.waitFor(11322); r.Int("result") != 0 || r.Str("msg") != "体力不足" {
+		t.Fatalf("empty start: %v", r)
 	}
 	c.send(11321, proto.Message{})
 	if r := c.waitFor(11321); r.Int("result") != 0 {
@@ -312,11 +326,78 @@ func TestStarTowerSweepBuyMilestoneAndRank(t *testing.T) {
 	if r := c.waitFor(12900); r.Int("my_idx") != 1 || r.Int("my_val1") != 12 {
 		t.Fatalf("rank list: %v", r)
 	}
-	// the day turns at 5:00: two free challenges again
+	// At 05:00 the purchase allowance resets and the stamina balance carries over.
 	c.settle()
 	e.advance(24 * time.Hour)
 	c.send(11320, proto.Message{})
-	if i := c.waitFor(11320); i.Int("count") != 2 || i.Int("buy_count") != 0 {
+	if i := c.waitFor(11320); i.Int("count") != 1 || i.Int("buy_count") != 0 {
 		t.Fatalf("next day: %v", i)
+	}
+}
+
+func TestStarTowerStageStamina(t *testing.T) {
+	e, c, role := towerEnv(t)
+	if err := e.st.SaveStarTower(&store.StarTower{RID: role.RID, MaxTower: 8}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.GrantStarterPartners(role.RID, []store.PartnerSeed{{BID: 10502, Star: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	heroes, err := e.st.PartnersOf(role.RID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := heroes[0]
+	if err := e.st.UpgradePartner(role.RID, h.PartnerID, h.Lev, h.BreakLev, 300, h.BreakLev, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SaveFormation(role.RID, store.Formation{Type: formStarTower, FormationType: 1, Slots: []store.FormationSlot{{Pos: 1, PartnerID: h.PartnerID}}}); err != nil {
+		t.Fatal(err)
+	}
+	balance := int64(store.TowerStartingStamina)
+	play := func(n, bonus int64, first bool) {
+		t.Helper()
+		c.send(11322, proto.Message{"tower": n})
+		if r := c.waitFor(11322); r.Int("result") != 1 {
+			t.Fatalf("start floor %d: %v", n, r)
+		}
+		c.waitFor(20027)
+		balance--
+		c.send(11322, proto.Message{"tower": n})
+		if dup := c.waitFor(11322); dup.Int("result") != 0 {
+			t.Fatal("duplicate start accepted")
+		}
+		c.send(11320, proto.Message{})
+		if v := c.waitFor(11320); v.Int("count") != balance {
+			t.Fatalf("floor %d should cost one at entry: %v", n, v.Int("count"))
+		}
+		c.send(20062, proto.Message{})
+		c.waitFor(20062)
+		win := c.waitFor(11323)
+		balance += bonus
+		if win.Int("result") != 1 || win.Int("count") != balance || (len(win.Arr("first_award")) > 0) != first {
+			t.Fatalf("floor %d result %d stamina %d want %d", n, win.Int("result"), win.Int("count"), balance)
+		}
+		c.send(20062, proto.Message{})
+		if dup := c.waitFor(20062); dup.Int("code") != 0 {
+			t.Fatal("duplicate settlement accepted")
+		}
+	}
+	for n := int64(9); n <= 20; n++ {
+		var bonus int64
+		if n%10 == 0 {
+			bonus = 15
+		}
+		play(n, bonus, true)
+	}
+	play(10, 0, false)
+	c.send(11324, proto.Message{"tower": 20})
+	c.waitFor(11324)
+	if sweep := c.waitFor(11323); sweep.Int("count") != balance-1 || len(sweep.Arr("first_award")) != 0 {
+		t.Fatalf("sweep paid the stage reward: %v", sweep.Int("count"))
+	}
+	c.send(11320, proto.Message{})
+	if v := c.waitFor(11320); v.Int("max_tower") != 20 || v.Int("count") != balance-1 {
+		t.Fatalf("persistent stage progress: %v %v", v.Int("max_tower"), v.Int("count"))
 	}
 }

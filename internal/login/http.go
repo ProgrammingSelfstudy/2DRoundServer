@@ -46,6 +46,8 @@ func (s *Server) Handler() http.Handler {
 			s.urlConfig(w, r)
 		case p == "/client/skills":
 			s.skillDescriptions(w, r)
+		case p == "/client/skills/preview":
+			s.skillPreview(w, r)
 		case p == "/client/config":
 			s.clientConfig(w, r)
 		case p == "/api/serverlist":

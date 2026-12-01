@@ -814,8 +814,8 @@ func TestSkipFight(t *testing.T) {
 // first: round 1 casts it, rounds 2 and 3 are inside its cooldown of 2 and use the normal attack, round 4 casts it again.
 func TestAsuraSkillFiresFirstAndEveryThirdRound(t *testing.T) {
 	r, ok := skillTable[541101]
-	if !ok || r.Dmg != 100 || r.How != "all" {
-		t.Fatalf("541101 = %+v, want 100%% damage to all", r)
+	if !ok || r.Dmg != 100 || r.How != "front" || r.N != 1 || !r.ChaseKill {
+		t.Fatalf("541101 = %+v, want 100%% damage to one front target with pursuit", r)
 	}
 	u := fightUnit{pos: 9, atk: 100, skills: []int64{541001, 541101}, ours: true, lastCast: map[int64]int{}}
 	var got []int64

@@ -94,6 +94,9 @@ func (l *Library) groupText(g Group) string {
 	}
 	order := orderText[g.Order]
 	if g.From != "" {
+		if g.TakePercent > 0 {
+			return fmt.Sprintf("其中%s%d%%的符合条件目标（人数向上取整）%s", order, g.TakePercent, reach)
+		}
 		if g.Take == All {
 			return "这些目标" + reach
 		}
@@ -108,6 +111,9 @@ func (l *Library) groupText(g Group) string {
 	}
 	area := areaText[g.Area]
 	base += area
+	if g.TakePercent > 0 {
+		return fmt.Sprintf("%s%s%s单位的%d%%（人数向上取整）%s", base, order, filter, g.TakePercent, reach)
+	}
 	if g.Take == All {
 		if area != "" {
 			return base + "的所有" + filter + "单位" + reach

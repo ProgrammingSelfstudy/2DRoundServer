@@ -12,7 +12,7 @@ func speedOf(u *fightUnit) int64 {
 	if u.bookStats != nil {
 		return u.bookStats["speed"]
 	}
-	total := speedBonus{Per: u.marineAura}
+	total := speedBonus{Per: u.marineAura + 10*u.previewMods["speed_up"] + u.previewMods["~speed_up"]}
 	strongest := map[int64]*activeBuff{}
 	var fallbackSlow int64
 	for _, b := range u.buffs {
@@ -83,6 +83,14 @@ func familySkill(u *fightUnit, group int64) int64 {
 	return 0
 }
 
+// The team trainer dispatches these same native reactions with per-owner attribution.
+func (f *fightSim) postActionPassive(u *fightUnit, group int64) int64 {
+	if f.preview != nil && f.preview.arena != nil {
+		return 0
+	}
+	return familySkill(u, group)
+}
+
 func speedRule(bid int64) buffRule {
 	n := initiative.Buffs[bid]
 	r := buffRule{Bid: bid, Kind: "other", Rounds: max(1, n.Rounds), Chance: 100, Keep: n.Keep, Negative: n.Negative, Stack: n.Type == 1}
@@ -134,7 +142,7 @@ func (f *fightSim) hasteReactions(effects []proto.Message) (out []proto.Message)
 	}
 	for i := range f.units {
 		u := &f.units[i]
-		sid := familySkill(u, 52720)
+		sid := f.postActionPassive(u, 52720)
 		if u.hp <= 0 || sid == 0 {
 			continue
 		}
@@ -314,16 +322,16 @@ func (f *fightSim) afterSpeedAction(u *fightUnit, sid int64, effects []proto.Mes
 		if t == nil {
 			continue
 		}
-		if be := familySkill(t, 50940); be != 0 {
+		if be := f.postActionPassive(t, 50940); be != 0 {
 			give(t, be, initiative.Refs[be][0], []*fightUnit{t})
 		}
-		if cat := familySkill(t, 55840); cat != 0 && !t.awakened && t.hp*100 <= t.maxHP*(cat%10)*10 {
+		if cat := f.postActionPassive(t, 55840); cat != 0 && !t.awakened && t.hp*100 <= t.maxHP*(cat%10)*10 {
 			t.awakened = true
 			for _, bid := range initiative.Refs[cat] {
 				give(t, cat, bid, []*fightUnit{t})
 			}
 		}
-		if tea := familySkill(t, 54340); tea != 0 {
+		if tea := f.postActionPassive(t, 54340); tea != 0 {
 			refs := initiative.Refs[tea]
 			if f.rng.Intn(100) < []int{10, 21, 33, 43, 43}[min(tea%10, 5)-1] {
 				give(t, tea, refs[2], f.alive(t.ours))
@@ -337,7 +345,7 @@ func (f *fightSim) afterSpeedAction(u *fightUnit, sid int64, effects []proto.Mes
 				give(t, tea, refs[3], men)
 			}
 		}
-		if asura := familySkill(t, 54140); asura != 0 && t.hp*100 < t.maxHP*80 {
+		if asura := f.postActionPassive(t, 54140); asura != 0 && t.hp*100 < t.maxHP*80 {
 			last, used := t.lastCast[asura]
 			if !used || f.round-last > 4 {
 				t.lastCast[asura] = f.round
@@ -380,10 +388,10 @@ func (f *fightSim) afterSpeedAction(u *fightUnit, sid int64, effects []proto.Mes
 		}
 	}
 	if didHit {
-		if yamato := familySkill(u, 54020); yamato != 0 && f.rng.Intn(100) < []int{50, 75, 90, 90, 90}[min(yamato%10, 5)-1] {
+		if yamato := f.postActionPassive(u, 54020); yamato != 0 && f.rng.Intn(100) < []int{50, 75, 90, 90, 90}[min(yamato%10, 5)-1] {
 			give(u, yamato, 54061, []*fightUnit{u})
 		}
-		if king := familySkill(u, 77040); king != 0 {
+		if king := f.postActionPassive(u, 77040); king != 0 {
 			refs := initiative.Refs[king]
 			if sid/10 != 77030 {
 				give(u, king, refs[0], []*fightUnit{u})
@@ -406,10 +414,10 @@ func (f *fightSim) afterSpeedAction(u *fightUnit, sid int64, effects []proto.Mes
 	}
 	if skillTable[sid].Type == "active_skill" && skillTable[sid].Normal != 1 {
 		for _, t := range f.alive(!u.ours) {
-			if niji := familySkill(t, 77840); niji != 0 {
+			if niji := f.postActionPassive(t, 77840); niji != 0 {
 				bid := initiative.Refs[niji][0]
 				give(t, niji, bid, []*fightUnit{t})
-				counter := familySkill(t, 77830)
+				counter := f.postActionPassive(t, 77830)
 				last, used := t.lastCast[counter]
 				if counter != 0 && t.stackCount(bid) >= initiative.Buffs[bid].Cap && (!used || f.round-last > 1) {
 					if extra := f.castSkill(t, counter, 0); extra != nil {

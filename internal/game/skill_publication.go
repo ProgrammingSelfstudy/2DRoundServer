@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math/rand"
 	"slices"
 	"sort"
 	"strconv"
@@ -17,12 +16,19 @@ import (
 
 // GameSkillSlot identifies an existing skill grade and its real hero animation.
 type GameSkillSlot struct {
-	BID      int64  `json:"bid"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind"`
-	Hero     int64  `json:"hero"`
-	Star     int    `json:"star"`
-	HeroName string `json:"heroName"`
+	BID         int64                   `json:"bid"`
+	Name        string                  `json:"name"`
+	Kind        string                  `json:"kind"`
+	Hero        int64                   `json:"hero"`
+	Star        int                     `json:"star"`
+	HeroName    string                  `json:"heroName"`
+	Icon        string                  `json:"icon"`
+	Description string                  `json:"description"`
+	First       int                     `json:"first"`
+	Cooldown    int                     `json:"cooldown"`
+	Side        int                     `json:"side"`
+	StatusNames map[int64]string        `json:"statusNames,omitempty"`
+	Native      *skillbook.NativeTuning `json:"native,omitempty"`
 }
 
 // Hero and skill tables are read-only after startup.
@@ -50,7 +56,18 @@ var GameSkillSlots = sync.OnceValue(func() []GameSkillSlot {
 				} else if rule.Type == "active_skill" {
 					kind = "active"
 				}
-				byID[bid] = GameSkillSlot{bid, rule.Name, kind, hero, n, info.Name}
+				defaults := nativeDefaults(bid, rule)
+				var names map[int64]string
+				if defaults != nil && len(defaults.StatusChance) != 0 {
+					names = make(map[int64]string)
+					for _, b := range rule.Buffs {
+						if _, ok := defaults.StatusChance[b.Bid]; ok {
+							names[b.Bid] = b.Name
+						}
+					}
+				}
+				byID[bid] = GameSkillSlot{BID: bid, Name: rule.Name, Kind: kind, Hero: hero, Star: n, HeroName: info.Name,
+					Icon: skillArt().Defaults[bid], Description: rule.Description, First: max(1, rule.FireCD), Cooldown: rule.CD, Side: rule.Side, Native: defaults, StatusNames: names}
 			}
 		}
 	}
@@ -63,27 +80,35 @@ var GameSkillSlots = sync.OnceValue(func() []GameSkillSlot {
 })
 
 func SkillSlot(bid int64, kind string) (GameSkillSlot, error) {
+	slot, err := FindGameSkill(bid)
+	if err == nil && slot.Kind != kind {
+		return slot, fmt.Errorf("请选择同类型的游戏技能槽")
+	}
+	return slot, err
+}
+
+func FindGameSkill(bid int64) (GameSkillSlot, error) {
 	list := GameSkillSlots()
 	i := sort.Search(len(list), func(i int) bool { return list[i].BID >= bid })
 	if i == len(list) || list[i].BID != bid {
 		return GameSkillSlot{}, fmt.Errorf("找不到游戏技能 %d", bid)
 	}
-	if list[i].Kind != kind {
-		return list[i], fmt.Errorf("请选择同类型的游戏技能槽")
-	}
 	return list[i], nil
 }
 
 func attachSkillBook(db *store.Store, team []fightUnit, enabled bool) error {
-	if !enabled || len(team) == 0 {
+	if len(team) == 0 {
 		return nil
 	}
 	v, err := db.SkillPublication()
 	if err != nil {
 		return err
 	}
-	if len(v.Library.Bindings) > 0 {
+	if enabled && (len(v.Library.Bindings) > 0 || len(v.Library.Native) > 0) {
 		team[0].publication = v.Library
+	} else if len(v.Library.Native) > 0 {
+		// Legacy clients also use native effect IDs. They cannot render authored skills.
+		team[0].publication = &skillbook.Library{Native: v.Library.Native}
 	}
 	return nil
 }
@@ -142,7 +167,13 @@ func (f *fightSim) useSkillBook(lib *skillbook.Library) {
 		}
 		roster = append(roster, skillbook.Combatant{Team: side, Cell: cell, Role: role, Stats: a.base(u), HP: u.hp, Skills: skills})
 	}
-	a.runtime = skillbook.NewRuntime(lib, roster, f.rng.Uint64())
+	var runtimeSeed uint64
+	if f.preview != nil {
+		runtimeSeed = uint64(f.preview.seed + int64(f.preview.state.Step)*15485863)
+	} else {
+		runtimeSeed = f.rng.Uint64()
+	}
+	a.runtime = skillbook.NewRuntime(lib, roster, runtimeSeed)
 	f.book = a
 	f.pullBook()
 }
@@ -205,7 +236,7 @@ func (u *fightUnit) boundSkill(sid int64) *skillbook.Skill {
 func (a *authoredFight) base(u *fightUnit) map[string]int64 {
 	old := u.bookStats
 	u.bookStats = nil
-	stats := map[string]int64{"hp": a.baseHP[u.bookIndex], "atk": atkOf(u), "def": u.def, "speed": speedOf(u), "hit": 1000, "crit": critOf(u), "critDmg": max(1000, critRatioOf(u)), "dmgUp": max(0, (dealtPct(u)-100)*10), "dmgDown": max(0, (100-takenPct(u))*10)}
+	stats := map[string]int64{"hp": a.baseHP[u.bookIndex], "atk": atkOf(u), "def": defenseOf(u), "speed": speedOf(u), "hit": 1000, "crit": critOf(u), "critDmg": max(1000, critRatioOf(u)), "dmgUp": max(0, (dealtPct(u)-100)*10), "dmgDown": max(0, (100-takenPct(u))*10)}
 	u.bookStats = old
 	return stats
 }
@@ -278,6 +309,11 @@ func (f *fightSim) bookPlays(events []skillbook.Event) []proto.Message {
 		}
 		if e.Type == "cast" {
 			sid := f.book.ids[e.Skill]
+			if f.preview != nil && f.preview.arena != nil && e.Actor >= 0 {
+				f.preview.arena.authoredCast(&f.units[e.Actor], sid, e.On)
+			} else if f.preview != nil && e.Actor >= 0 && slices.Contains(f.preview.ids, sid) {
+				f.preview.log(sid, "apply", &f.units[e.Actor], "配置被动触发 · %s", e.On)
+			}
 			if p == nil {
 				root = sid
 				p = proto.Message{"actor": f.units[e.Actor].pos, "skill_bid": sid}
@@ -343,6 +379,9 @@ func (f *fightSim) bookPlays(events []skillbook.Event) []proto.Message {
 		out["order"] = len(effects) + 1
 		out["hp"] = e.HP
 		out["hp_changed"] = delta
+		if f.trainingPreview && e.Overkill > 0 {
+			out["overkill"] = e.Overkill
+		}
 		out["is_dead"] = b2i(e.HP == 0)
 		out["is_hit"] = b2i(e.Type != "miss")
 		out["is_crit"] = b2i(e.Crit)
@@ -360,110 +399,11 @@ func appendBookPlays(dst []proto.Message, extra []proto.Message) []proto.Message
 	return dst
 }
 
-type SkillReplay struct {
-	Opening     proto.Message   `json:"opening"`
-	Round       proto.Message   `json:"round"`
-	Actions     proto.Message   `json:"actions"`
-	Map         int             `json:"map"`
-	Targets     []int64         `json:"targets"`
-	SID         int64           `json:"sid"`
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Buffs       map[int64][]any `json:"buffs"`
-}
-
-func PreviewSkill(lib *skillbook.Library, s skillbook.Skill, bid int64, count int, seed int64) (SkillReplay, error) {
-	if count < 0 || count > 9 {
-		return SkillReplay{}, fmt.Errorf("目标数量须为 0 至 9")
-	}
-	slot := GameSkillSlot{BID: 151101, Hero: 10502, Star: 5}
-	if bid != 0 {
-		var err error
-		slot, err = SkillSlot(bid, s.Kind)
-		if err != nil {
-			return SkillReplay{}, err
-		}
-	} else if s.Kind == "normal" {
-		slot.BID = 151001
-	}
-	temp := *lib
-	temp.Bindings = map[int64]string{slot.BID: s.ID}
-	f := &fightSim{rng: rand.New(rand.NewSource(seed)), round: 1, realDamage: true}
-	var objects []proto.Message
-	add := func(pos int64, friend bool, hero int64, star int, sids []int64, hp int64) {
-		group, typ := 2, 3
-		if friend {
-			group = 1
-		}
-		if len(sids) > 0 {
-			typ = 2
-		}
-		career := int64(partnerTable[hero].Type)
-		f.units = append(f.units, fightUnit{pos: pos, hp: hp, maxHP: 100000, atk: 1000, def: 15, speed: 100, ours: friend, career: career, skills: sids, lastCast: map[int64]int{}})
-		objects = append(objects, proto.Message{"group": group, "pos": pos, "object_type": typ, "object_bid": hero, "star": star, "lev": 50, "hp": hp, "hp_max": 100000, "object_name": "训练木桩", "extra_data": []proto.Message{}})
-	}
-	add(4, true, slot.Hero, slot.Star, []int64{slot.BID}, 100000)
-	ally, revive := false, false
-	for _, g := range s.Targets {
-		if g.Side == "ally" {
-			ally = true
-		}
-		if g.Filter.Dead {
-			revive = true
-		}
-	}
-	for i := 0; i < count; i++ {
-		add(int64(i+10), false, 101011, 1, nil, 100000)
-	}
-	if ally {
-		// The caster occupies one of the nine allied cells. A dead-only group excludes the caster.
-		remaining := count - 1
-		if revive {
-			remaining = count
-		}
-		for i := 1; remaining > 0 && i <= 9; i++ {
-			if i == 4 {
-				continue
-			}
-			hp := int64(70000)
-			if revive {
-				hp = 0
-			}
-			add(int64(i), true, 101011, 1, nil, hp)
-			remaining--
-		}
-	}
-	f.useSkillBook(&temp)
-	for i := range f.units {
-		objects[i]["hp"], objects[i]["hp_max"] = f.units[i].hp, f.units[i].maxHP
-	}
-	targets := []int64{}
-	var plays []proto.Message
-	if count > 0 || !slices.ContainsFunc(s.Targets, func(g skillbook.Group) bool { return g.Side == "enemy" || g.Side == "attacker" || g.Side == "victim" }) {
-		enemy := 0
-		if count > 0 {
-			enemy = 1
-		}
-		events := f.book.runtime.Demonstrate(0, enemy, &s)
-		plays = appendBookPlays(nil, f.bookPlays(events))
-		for _, e := range events {
-			if e.Type == "cast" {
-				for _, idx := range e.Hits {
-					targets = append(targets, f.units[idx].pos)
-				}
-				break
-			}
-		}
-	}
-	r := fightRound{plays: plays}
-	return SkillReplay{Opening: proto.Message{"combat_type": combatDrama, "objects": objects}, Round: roundStart(r, 0, combatDrama), Actions: roundPlays(r, 0, combatDrama), Map: 10008, Targets: targets, SID: slot.BID, Name: s.Name, Description: lib.Describe(s).Text, Buffs: lib.BuffNames()}, nil
-}
-
 func (f *fightSim) authoredReactions(actor *fightUnit, play proto.Message) []proto.Message {
 	f.syncBook()
 	var extra []proto.Message
 	for _, effect := range play.Arr("effect_play") {
-		if effect.Int("hp_changed") >= 0 || effect.Int("is_hit") == 0 {
+		if effect.Int("hp_changed") >= 0 || effect.Int("is_hit") == 0 || effect.Int("hp_cost") != 0 {
 			continue
 		}
 		for i := range f.units {

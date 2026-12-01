@@ -5,6 +5,12 @@ import "math/rand/v2"
 // Runtime attaches the authored skill effects and reactions to the game's round
 // scheduler. Native and preview callers supply live fighters in the same order.
 type Runtime struct{ b *battle }
+
+// SetHitBonus includes native, per-target damage passives when an authored skill is trained.
+func (r *Runtime) SetHitBonus(bonus func(actor, target int, skill string, hp, maxHP int64) int64) {
+	r.b.hitBonus = bonus
+}
+
 type Combatant struct {
 	Team, Cell    int
 	Role, Element string
@@ -49,7 +55,16 @@ func (r *Runtime) Values(i int) (int64, map[string]int64) {
 	f := r.b.units[i]
 	return f.hp, r.b.stats(f)
 }
-func (r *Runtime) Held(i int) bool             { return r.b.units[i].controlled() }
+func (r *Runtime) Held(i int) bool { return r.b.units[i].controlled() }
+func (r *Runtime) DebuffCount(i int) int {
+	n := 0
+	for _, a := range r.b.units[i].status {
+		if !a.def.Good && a.left > 0 {
+			n++
+		}
+	}
+	return n
+}
 func (r *Runtime) Useful(i int, s *Skill) bool { return r.b.useful(r.b.units[i], s) }
 func (r *Runtime) drain() []Event              { e := r.b.out; r.b.out = nil; return e }
 func (r *Runtime) StartRound(round int) []Event {
@@ -127,6 +142,7 @@ func (r *Runtime) NativeHit(actor, target int, critical, dead bool) []Event {
 	if dead {
 		t.status = nil
 		t.shield = 0
+		t.trainingShields = nil
 	}
 	fire("onHit", f)
 	if critical {
@@ -142,7 +158,5 @@ func (r *Runtime) NativeHit(actor, target int, critical, dead bool) []Event {
 }
 func (r *Runtime) Absorb(i int, damage int64) int64 {
 	f := r.b.units[i]
-	blocked := min(damage, f.shield)
-	f.shield -= blocked
-	return damage - blocked
+	return damage - f.absorb(damage)
 }

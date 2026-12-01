@@ -59,14 +59,28 @@ def top_level(s):
     return out
 
 
+# These star rows refer to skills absent from every skill table. Keep the
+# latest available rank of the same skill and drop slots with no defined rank.
+skill_corrections = {
+    10504: {509104: 509103, 509204: 509203, 509304: 509303, 509404: 509403},
+    50501: {227104: 227103, 227204: 227203, 227304: 227303, 227403: None, 227404: None},
+}
+
 skills = {}
 for m in re.finditer(r'\t\["(\d+)_(\d+)"\] = "\{(.*)\}",\n', block("data_partner_star_table", "Config.PartnerData.data_partner_fuse_star_length")):
     cols = top_level(m.group(3).replace('\\"', '"'))
     assert cols[0] == m.group(1) and cols[1] == m.group(2), cols[:2]
-    sk = [[int(a), int(b)] for a, b in re.findall(r"\{(\d+),(\d+)\}", cols[13])]
+    bid, star = int(m.group(1)), int(m.group(2))
+    corrections = skill_corrections.get(bid, {})
+    sk = []
+    for position, value in re.findall(r"\{(\d+),(\d+)\}", cols[13]):
+        skill_id = int(value)
+        corrected = corrections.get(skill_id, skill_id)
+        if corrected is not None:
+            sk.append([int(position), corrected])
     # add_hp, add_atk, add_def, add_speed (per mille, 1000 = x1) and the level cap of this star
     triples = lambda c: [[int(a), int(b), int(n)] for a, b, n in re.findall(r"\{(\d+),(\d+),(\d+)\}", c)]
-    skills.setdefault(int(m.group(1)), {})[int(m.group(2))] = {
+    skills.setdefault(bid, {})[star] = {
         "skills": sk, "add": [int(c) for c in cols[4:8]], "lev_max": int(cols[14]),
         # flat bonuses of the star, e.g. {"hp_max": 200, "atk": 40}
         "attr": {a: int(b) for a, b in re.findall(r"\{'(\w+)',(\d+)\}", cols[8])},

@@ -7,6 +7,8 @@ import (
 )
 
 type active struct {
+	source string
+	owner  int // training snapshot stores fighter index + 1, zero for older snapshots
 	def    *Status
 	left   int
 	stacks int
@@ -15,16 +17,17 @@ type active struct {
 
 type fighter struct {
 	*Unit
-	idx     int
-	team    int // 0 A, 1 B
-	cell    int
-	hp      int64
-	shield  int64
-	status  []*active
-	last    map[string]int // active skill -> round of its last cast
-	uses    map[string]*usage
-	skills  []*Skill
-	talents []*Talent
+	idx             int
+	team            int // 0 A, 1 B
+	cell            int
+	hp              int64
+	shield          int64
+	trainingShields []shieldShare
+	status          []*active
+	last            map[string]int // active skill -> round of its last cast
+	uses            map[string]*usage
+	skills          []*Skill
+	talents         []*Talent
 }
 
 type usage struct{ action, round, battle, last int }
@@ -60,6 +63,7 @@ type Event struct {
 	On       string `json:"on,omitempty"`
 	Status   string `json:"status,omitempty"`
 	Amount   int64  `json:"amount,omitempty"`
+	Overkill int64  `json:"-"`                  // damage remaining after shields and the target's last HP
 	Absorbed int64  `json:"absorbed,omitempty"` // taken by the shield, not part of amount
 	HP       int64  `json:"hp"`
 	Shield   int64  `json:"shield,omitempty"`
@@ -77,6 +81,7 @@ type event struct {
 }
 
 type battle struct {
+	hitBonus func(actor, target int, skill string, hp, maxHP int64) int64
 	c        *Config
 	rng      *rand.Rand
 	units    []*fighter
@@ -323,7 +328,9 @@ func (b *battle) pick(f *fighter, g Group, ev event, groups map[string][]*fighte
 	case "lowestDef":
 		by(func(t *fighter) int64 { return b.get(t, "def") }, false)
 	}
-	if g.Take != All && len(out) > int(g.Take) {
+	if g.TakePercent > 0 {
+		out = out[:PercentCount(len(out), g.TakePercent)]
+	} else if g.Take != All && len(out) > int(g.Take) {
 		out = out[:g.Take]
 	}
 	return out
@@ -355,7 +362,7 @@ func (b *battle) cast(f *fighter, s *Skill, ev event, depth int) {
 	// The first effect's group decides the shape, which only selects the run-up.
 	main := s.Targets[slices.IndexFunc(s.Targets, func(g Group) bool { return g.ID == s.Effects[0].Group })]
 	switch n := len(groups[main.ID]); {
-	case main.Take == All:
+	case main.Take == All && (main.TakePercent == 0 || main.TakePercent == 100):
 		shape = "all"
 	case n > 1:
 		shape = "multi"
@@ -408,6 +415,9 @@ func (b *battle) apply(f, t *fighter, s *Skill, x Effect, depth int) {
 	case "shield":
 		n := amount()
 		t.shield += n
+		if b.hitBonus != nil {
+			t.trainingShields = append(t.trainingShields, shieldShare{Source: s.ID, Owner: f.idx + 1, Size: n})
+		}
 		ev.Type, ev.Amount, ev.HP, ev.Shield = "shield", n, t.hp, t.shield
 		b.emit(ev)
 	case "revive":
@@ -418,9 +428,10 @@ func (b *battle) apply(f, t *fighter, s *Skill, x Effect, depth int) {
 		d := b.states[x.Status]
 		if i := slices.IndexFunc(t.status, func(a *active) bool { return a.def == d }); i >= 0 {
 			a := t.status[i]
+			a.source, a.owner = s.ID, f.idx+1
 			a.stacks, a.left, a.atk = min(d.MaxStacks, a.stacks+1), d.Rounds, b.get(f, "atk")
 		} else {
-			t.status = append(t.status, &active{def: d, left: d.Rounds, stacks: 1, atk: b.get(f, "atk")})
+			t.status = append(t.status, &active{source: s.ID, owner: f.idx + 1, def: d, left: d.Rounds, stacks: 1, atk: b.get(f, "atk")})
 		}
 		t.hp = min(t.hp, b.get(t, "hp"))
 		ev.Type, ev.Status, ev.HP, ev.Shield = "status", d.ID, t.hp, t.shield
@@ -497,6 +508,9 @@ func (b *battle) strike(f, t *fighter, s *Skill, x Effect, base int64, depth int
 			}
 		}
 	}
+	if b.hitBonus != nil {
+		v = v * (100 + b.hitBonus(f.idx, t.idx, s.ID, t.hp, b.get(t, "hp"))) / 100
+	}
 	b.lose(f, t, max(1, v), ev)
 	at := event{attacker: f, victim: t, depth: depth}
 	raise := func(name string, subject *fighter) {
@@ -519,14 +533,14 @@ func (b *battle) strike(f, t *fighter, s *Skill, x Effect, base int64, depth int
 
 // lose takes the shield first. Damage over time has no attacker, so it cannot set off reactions, except death.
 func (b *battle) lose(f, t *fighter, n int64, ev Event) {
-	block := min(t.shield, n)
-	t.shield -= block
+	block := t.absorb(n)
 	lost := min(t.hp, n-block)
 	t.hp -= lost
+	ev.Overkill = n - block - lost
 	ev.Amount, ev.Absorbed, ev.HP, ev.Shield = lost, block, t.hp, t.shield
 	b.emit(ev)
 	if t.hp <= 0 {
-		t.status, t.shield = nil, 0
+		t.status, t.shield, t.trainingShields = nil, 0, nil
 		b.emit(Event{Type: "death", Actor: -1, Target: t.idx})
 		if f == nil {
 			b.fire(event{name: "onDeath", subject: t, victim: t})

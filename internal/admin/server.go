@@ -99,6 +99,10 @@ func (s *Server) Handler() http.Handler {
 	route("POST /api/skills/check", levRead, s.editSkill)
 	route("POST /api/skills/preview", levRead, s.editSkill)
 	route("PUT /api/skills/{id}", levWrite, s.editSkill)
+	route("PUT /api/skills/slots/{id}/presentation", levWrite, s.setSkillPresentation)
+	route("PUT /api/skills/slots/{id}/native", levWrite, s.setNativeSkill)
+	route("PUT /api/skills/slots/{id}/rule", levWrite, s.editSkill)
+	route("DELETE /api/skills/slots/{id}/rule", levWrite, s.restoreSkillRule)
 	route("GET /api/items", levRead, s.searchItems)
 	route("POST /api/broadcast", levWrite, s.broadcast)
 	route("GET /api/backups", levManage, s.listBackups)
@@ -186,7 +190,7 @@ func (s *Server) Handler() http.Handler {
 
 	route("GET /api/audit", levManage, s.listAudit)
 
-	mux.Handle("/", staticHandler()) // the web UI; /api/ paths that match nothing above are a JSON 404
+	mux.Handle("/", s.staticHandler()) // the web UI; /api/ paths that match nothing above are a JSON 404
 
 	return secure(mux)
 }

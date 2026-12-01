@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/rand"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,28 +41,38 @@ var skillsJSON []byte
 // percents of the caster's attack; How says which targets (front, random, max_atk,
 // min_hp, all) and N how many; Side 1 targets the enemy, 2 the own side.
 type skillRule struct {
-	Description string `json:"des"`
-	Name        string `json:"name"`
-	Normal      int    `json:"normal"`
-	Type        string `json:"type"`
-	CD          int    `json:"cd"`
-	FireCD      int    `json:"fire_cd"`
-	Side        int    `json:"side"`
-	How         string `json:"how"`
-	N           int    `json:"n"`
-	Dmg         int64  `json:"dmg"`
-	Heal        int64  `json:"heal"`
+	Description   string `json:"des"`
+	Name          string `json:"name"`
+	Normal        int    `json:"normal"`
+	Type          string `json:"type"`
+	CD            int    `json:"cd"`
+	FireCD        int    `json:"fire_cd"`
+	Side          int    `json:"side"`
+	How           string `json:"how"`
+	N             int    `json:"n"`
+	Dmg           int64  `json:"dmg"`
+	Heal          int64  `json:"heal"`
+	TargetPercent int
+	tunedTargets  bool
+	TargetHPPct   int64
+	CostPct       int64 `json:"hp_cost_pct"`
+	AttackCap     int64 `json:"attack_cap"`
+	ChaseKill     bool  `json:"chase_kill"`
 	// Purge is how many negative statuses the skill removes from its targets (99 =
 	// all), each target with chance PurgeChance percent.
 	Purge       int   `json:"purge"`
 	PurgeChance int64 `json:"purge_chance"`
 	// Buffs are the statuses the skill adds to its targets, each with its chance.
-	Buffs   []buffRule `json:"buffs"`
-	Effects []int64    `json:"effects"`
+	Buffs         []buffRule               `json:"buffs"`
+	Effects       []int64                  `json:"effects"`
+	PassiveStats  map[string]int64         `json:"passive_stats"`
+	DamageBonuses []previewDamageCondition `json:"damage_bonuses"`
 }
 
 // pure reports a skill that neither hurts nor heals: it only adds statuses or purges.
-func (r skillRule) pure() bool { return r.Normal != 1 && r.Dmg == 0 && r.Heal == 0 }
+func (r skillRule) pure() bool {
+	return r.Normal != 1 && r.Dmg == 0 && r.TargetHPPct == 0 && r.Heal == 0
+}
 
 // givesStatus reports whether the script can play something for the skill's statuses.
 func (r skillRule) givesStatus() bool {
@@ -155,6 +166,8 @@ type fightUnit struct {
 	book                                   *authoredFight
 	bookIndex                              int
 	bookStats                              map[string]int64
+	previewBase                            map[string]int64
+	previewMods                            map[string]int64
 	career                                 int64
 	guild                                  guildCombatBonus
 	pos, speed, hp, maxHP, atk             int64
@@ -286,11 +299,11 @@ func (u *fightUnit) usable(sid int64, round int, hurtAllies bool) bool {
 		last, used := u.lastCast[sid]
 		return s.Kind == "active" && round >= max(1, s.FirstRound) && (!used || round-last > s.Cooldown) && (s.IgnoreControl || !u.book.runtime.Held(u.bookIndex) && u.has("stun") == nil) && u.book.runtime.Useful(u.bookIndex, s)
 	}
-	r, ok := skillTable[sid]
+	r := u.nativeSkill(sid)
 	if sid/10 == 77030 && !u.kingReady() {
 		return false
 	}
-	if !ok || r.Type != "active_skill" || r.Normal == 1 {
+	if r.Type != "active_skill" || r.Normal == 1 {
 		return false
 	}
 	if r.Side != 1 && r.Side != 2 && r.Side != 5 {
@@ -364,6 +377,9 @@ func pickTargets(cands []*fightUnit, r skillRule, rng *rand.Rand) []*fightUnit {
 		return nil
 	}
 	n := r.N
+	if r.TargetPercent > 0 {
+		n = skillbook.PercentCount(len(cands), r.TargetPercent)
+	}
 	if n < 1 {
 		n = 1
 	}
@@ -399,8 +415,11 @@ type fightSim struct {
 	nextBuff    int64
 	maxEnemy    int64
 	// realDamage turns off the campaign's floor on the heroes' damage (a boss fight counts the damage)
-	realDamage bool
-	teamSize   int64 // heroes at the start; the monsters hit lighter when there are fewer
+	realDamage      bool
+	trainingPreview bool // include overkill in the JSON preview alongside the battle's actual HP change
+	previewBonuses  []previewDamageCondition
+	preview         *trainingBattle
+	teamSize        int64 // heroes at the start; the monsters hit lighter when there are fewer
 }
 
 // teamShare is how many of the five hero places a dungeon is made for are filled
@@ -430,7 +449,7 @@ func (f *fightSim) alive(ours bool) []*fightUnit {
 
 // sumPct adds up the percents of the unit's statuses of a kind.
 func sumPct(u *fightUnit, kind string) int64 {
-	var n int64
+	n := u.previewMods[kind]
 	for _, b := range u.buffs {
 		if b.remain <= 0 {
 			continue
@@ -460,7 +479,7 @@ func atkOf(u *fightUnit) int64 {
 	if u.bookStats != nil {
 		return u.bookStats["atk"]
 	}
-	atk := u.atk * (100 + sumPct(u, "atk_up")) / 100
+	atk := u.atk * (1000 + 10*sumPct(u, "atk_up") + u.previewMods["~atk_up"]) / 1000
 	for _, b := range u.buffs {
 		if b.kind == "atk_down" {
 			atk = atk * (100 - b.pct) / 100
@@ -478,7 +497,10 @@ func critOf(u *fightUnit) int64 {
 	if u.bookStats != nil {
 		return u.bookStats["crit"]
 	}
-	c := u.crit + 10*sumPct(u, "crit_up")
+	if u.previewMods["sealed"] > 0 {
+		return 0
+	}
+	c := u.crit + 10*sumPct(u, "crit_up") + u.previewMods["~crit_up"]
 	if c > 1000 {
 		c = 1000
 	}
@@ -731,7 +753,7 @@ func (f *fightSim) startOfRound() []proto.Message {
 			}
 			before := u.hp
 			var minHP int64
-			if u.ours { // our heroes are never killed by a status
+			if u.ours && !f.trainingPreview { // campaign heroes are never killed by a status
 				minHP = 1
 			}
 			// Resolve damage before regeneration. Each status is credited for the HP it actually changes,
@@ -792,19 +814,25 @@ func (f *fightSim) startOfRound() []proto.Message {
 // targetsOf is who a skill hits: the enemies for a skill of side 1, the caster for
 // a self skill (side 5), else units of the own side.
 func (f *fightSim) targetsOf(u *fightUnit, r skillRule, foes, friends []*fightUnit) []*fightUnit {
-	switch {
-	case r.Side == 1 && r.How == "front_middle":
+	if r.How == "front_middle" {
+		candidates := foes
+		if r.Side != 1 {
+			candidates = friends
+		}
 		var front []*fightUnit
-		for _, t := range foes {
-			cell := t.pos
-			if cell > 9 {
-				cell -= 10
-			}
-			if cell <= 6 {
+		for _, t := range candidates {
+			if previewRank(t.pos) <= 1 {
 				front = append(front, t)
 			}
 		}
-		return front
+		return pickTargets(front, r, f.rng)
+	}
+	if !r.tunedTargets && f.preview != nil && r.Side == 1 && u == f.preview.owner() {
+		if targets := f.preview.attackCandidates(foes, r); targets != nil {
+			return targets
+		}
+	}
+	switch {
 	case r.Side == 1:
 		return pickTargets(foes, r, f.rng)
 	case r.Side == 5 || r.How == "self":
@@ -879,15 +907,18 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 	if u.book != nil && u.book.runtime.Held(u.bookIndex) {
 		return nil
 	}
+	return f.castNativeSkill(u, sid, u.nativeSkill(sid), order, foes, friends, true)
+}
+
+func (f *fightSim) castNativeSkill(u *fightUnit, sid int64, rule skillRule, order int, foes, friends []*fightUnit, allowNormalFallback bool) proto.Message {
 	ignore, first := initiative.First[sid]
 	if u.has("stun") != nil && !ignore {
 		return nil
 	}
-	rule := skillTable[sid]
 	targets := f.targetsOf(u, rule, foes, friends)
-	if rule.pure() && !first && !(sid/100 == 5043 && sid%100 >= 2) && !f.worth(rule, targets) {
+	if allowNormalFallback && rule.pure() && !first && !(sid/100 == 5043 && sid%100 >= 2) && !f.worth(rule, targets) {
 		sid = u.normalSkill()
-		rule = skillTable[sid]
+		rule = u.nativeSkill(sid)
 		targets = f.targetsOf(u, rule, foes, friends)
 	}
 	u.lastCast[sid] = f.round
@@ -895,7 +926,8 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 		return nil
 	}
 	eid := skillEffect(sid)
-	if len(rule.Effects) > 0 && (sid >= 536101 && sid <= 536104 || first) {
+	trueSlash := purgatorySlash(sid)
+	if len(rule.Effects) > 0 && (trueSlash || sid >= 536101 && sid <= 536104 || first) {
 		// Soul Pocus uses a separate attack effect from the normal attack at every grade.
 		eid = rule.Effects[0]
 	}
@@ -903,17 +935,21 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 	if pct == 0 {
 		pct = rule.Heal
 	}
-	if pct == 0 { // an unknown normal attack: a plain hit
+	tuned := u.hasNativeTuning(sid)
+	if pct == 0 && rule.TargetHPPct == 0 && !tuned { // an unknown normal attack: a plain hit
 		pct = 100
 	}
 	var effects []proto.Message
 	for _, t := range targets {
-		var delta, crit int64
+		var delta, crit, overkill int64
 		var buffList []proto.Message
 		switch {
-		case rule.pure(): // only statuses: nothing is hurt or healed
+		case rule.pure() || tuned && pct == 0 && rule.TargetHPPct == 0: // only statuses
 		case rule.Heal > 0 && rule.Dmg == 0:
 			delta = atkOf(u) * pct / 100
+			if f.preview != nil {
+				delta = f.preview.shift(t, delta, true, sid)
+			}
 			if missing := t.maxHP - t.hp; delta > missing {
 				delta = missing
 			}
@@ -924,32 +960,64 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 			buffList = append(buffList, buffEntry(2, sh, t.pos, f.round))
 		default:
 			base := int64(1)
-			if u.ours {
+			if u.ours || trueSlash || tuned || f.preview != nil && f.preview.arena != nil {
 				base = atkOf(u)
-				if half := (f.maxEnemy + 1) / 2; base < half && !f.realDamage {
+				if half := (f.maxEnemy + 1) / 2; base < half && !f.realDamage && !trueSlash && !tuned {
 					base = half
 				}
 			} else if d := t.maxHP / 40 * f.teamShare() / 5; d > base {
 				base = d
 			}
-			dmg := base * pct / 100 * dealtPct(u) / 100
+			dmg := (base*pct/100 + t.maxHP*rule.TargetHPPct/100) * dealtPct(u) / 100
+			var penetration, bonusHPDamage int64
+			if f.preview != nil && sid/10 == 54530 {
+				penetration, bonusHPDamage = f.preview.piercingWille(u, t, sid)
+			}
+			if f.preview != nil && u == f.preview.owner() {
+				dmg = f.preview.nativeBaseBonus(t, rule, dmg)
+			}
+			if f.preview != nil && (f.preview.arena != nil || !t.ours) && f.preview.targetArmor && f.preview.defenseK > 0 && !strings.Contains(rule.Description, "真实伤害") {
+				def := defenseOf(t)
+				if f.preview.arena != nil {
+					f.preview.arena.as(f.preview.arena.byPos[t.pos], func() { def = f.preview.defenseAgainst(t) })
+				}
+				def = def * (100 - penetration) / 100
+				dmg = dmg * f.preview.defenseK / (f.preview.defenseK + def)
+			}
 			dmg += dmg * u.guild.damage / 1000
-			if c := critOf(u) - t.guild.tenacity; c > 0 && f.rng.Int63n(1000) < c {
+			c := critOf(u) - t.guild.tenacity
+			if f.preview != nil && u == f.preview.owner() {
+				c += 10 * f.preview.hitCrit(t, rule.Normal == 1)
+			}
+			if (c > 0 || f.preview != nil) && f.rng.Int63n(1000) < c {
 				crit = 1
 				dmg = dmg * critRatioOf(u) / 1000
 			}
-			dmg = dmg * takenPct(t) / 100
-			dmg -= dmg * t.guild.resistDamage(rule) / 1000
+			dmg += bonusHPDamage
+			if !trueSlash {
+				dmg = dmg * takenPct(t) / 100
+				dmg -= dmg * t.guild.resistDamage(rule) / 1000
+			}
+			if f.preview != nil && u == f.preview.owner() || f.preview == nil && len(f.previewBonuses) > 0 && u == &f.units[0] {
+				dmg = dmg * (100 + f.targetBonus(t, t.hp, t.maxHP, rule.Normal == 1)) / 100
+			}
 			if dmg < 1 {
 				dmg = 1
+			}
+			if rule.AttackCap > 0 {
+				dmg = min(dmg, atkOf(u)*rule.AttackCap)
+			}
+			if f.preview != nil {
+				if f.preview.arena != nil {
+					dmg = f.preview.arena.defend(u, t, rule, dmg, trueSlash)
+				}
+				dmg = f.preview.absorb(t, f.preview.shift(t, dmg, false, sid))
 			}
 			if t.book != nil {
 				dmg = t.book.runtime.Absorb(t.bookIndex, dmg)
 			}
-			if dmg > t.hp {
-				dmg = t.hp
-			}
-			delta = -dmg
+			overkill = max(0, dmg-t.hp)
+			delta = -min(dmg, t.hp)
 		}
 		if delta < 0 {
 			t.loseHP(u, -delta)
@@ -971,16 +1039,27 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 		if rule.Purge > 0 && rule.Side != 1 && f.rng.Int63n(100) < rule.PurgeChance {
 			buffList = append(buffList, f.purge(t, rule.Purge)...)
 		}
-		if t.hp <= 0 {
+		if t.hp <= 0 && f.preview == nil {
 			t.buffs = nil
 		}
-		effects = append(effects, proto.Message{
+		effect := proto.Message{
 			"order": len(effects) + 1, "actor": u.pos, "target": t.pos, "effect_bid": eid, "is_hit": 1, "is_crit": crit,
 			"hp_changed": delta, "hp": t.hp, "is_dead": b2i(t.hp <= 0), "camp_restrain": 0,
 			"buff_list": nonNil(buffList), "summon_list": []proto.Message{}, "sub_effect_play_list": []proto.Message{},
 			"is_blind": 0, "skill_bid_of_effect": sid, "actor_hp_changed": 0, "actor_is_dead": 0, "aid_actor": 0,
 			"total_hurt": 0, "hurt_reward": []proto.Message{},
-		})
+		}
+		if f.trainingPreview && overkill > 0 {
+			effect["overkill"] = overkill
+		}
+		effects = append(effects, effect)
+	}
+	if rule.CostPct > 0 {
+		cost := min(u.hp, u.maxHP*rule.CostPct/100)
+		u.hp -= cost // spending HP is not damage received in the battle summary
+		e := roundStatusEffect(u, len(effects)+1, -cost, nil)
+		e["hp_cost"], e["skill_bid_of_effect"], e["effect_bid"] = 1, sid, rule.Effects[1]
+		effects = append(effects, e)
 	}
 	effects = f.afterSpeedAction(u, sid, effects)
 	return proto.Message{
@@ -1022,6 +1101,9 @@ func playFightOpts(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRo
 	}
 	for _, u := range f.units {
 		if u.publication != nil {
+			for i := range f.units {
+				f.units[i].publication = u.publication
+			}
 			f.useSkillBook(u.publication)
 			break
 		}
@@ -1079,7 +1161,7 @@ func playFightOpts(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRo
 				f.syncBook()
 				r.plays = appendBookPlays(r.plays, f.bookPlays(f.book.runtime.Before(u.bookIndex)))
 			}
-			if p := f.act(u, len(r.plays)+2); p != nil {
+			for p := f.act(u, len(r.plays)+2); p != nil; p = f.nextPursuit(u, p, len(r.plays)+2) {
 				r.plays = append(r.plays, p)
 				if f.book != nil && u.boundSkill(p.Int("skill_bid")) == nil {
 					r.plays = appendBookPlays(r.plays, f.authoredReactions(u, p))

@@ -264,6 +264,23 @@ for bid, r in sorted(rows.items()):
                          "stack": v["stack"], "negative": v["negative"], "base": v["base"], "keep": v["keep"], "chance": int(m.group(1)) if m else 100})
     out[bid] = {"buffs": sk_buffs, "name": name, "normal": int(is_normal), "type": typ, "cd": cd, "fire_cd": fire_cd,
                 "side": side, "how": how, "n": n, "dmg": dmg, "heal": heal, "purge": purge, "purge_chance": purge_chance, "effects": r[13], "des": des}
+    if 541101 <= bid <= 541104:
+        cap = bid - 541098
+        out[bid].update(how="front", n=1, hp_cost_pct=15, attack_cap=cap, chase_kill=True,
+                        des=f"索隆每次施放消耗自身最大生命值的15%，优先攻击敌方前排1人，造成自身攻击力{dmg}%的真实伤害。"
+                            f"无视防御和免伤，单次伤害上限为自身攻击力的{cap}倍。击杀本次目标后立即再次施放，直至目标存活或一方无人存活。")
+    if typ == "passive_skill":
+        if r[14]:
+            out[bid]["passive_stats"] = {key: value for key, value in r[14]}
+        conditions = []
+        for bound, threshold, bonus in re.findall(r"对生命(?:值)?(高于|大于|低于|小于)(\d+)%的(?:单位|目标|敌人)伤害(?:提升|提高|增加)(\d+)%", des):
+            conditions.append({"above" if bound in ("高于", "大于") else "below": int(threshold), "pct": int(bonus)})
+        for role, bonus in re.findall(r"对(坦克|辅助|法师|战士)(?:职业)?(?:的)?(?:单位|目标)?伤害(?:提升|提高|增加)(\d+)%", des):
+            conditions.append({"career": {"法师": 2, "战士": 3, "坦克": 4, "辅助": 5}[role], "pct": int(bonus)})
+        for bonus in re.findall(r"【普通攻击】伤害提升(\d+)%", des):
+            conditions.append({"normal": True, "pct": int(bonus)})
+        if conditions:
+            out[bid]["damage_bonuses"] = conditions
     kinds[typ] = kinds.get(typ, 0) + 1
 
 missing = sorted(wanted - set(out))

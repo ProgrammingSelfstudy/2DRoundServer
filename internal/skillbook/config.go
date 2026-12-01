@@ -105,15 +105,16 @@ func (t Take) MarshalJSON() ([]byte, error) {
 
 // Group is drawn once per cast, in declaration order.
 type Group struct {
-	ID      string `json:"id"`
-	Side    string `json:"side"`
-	Area    string `json:"area,omitempty"`
-	Order   string `json:"order,omitempty"`
-	Filter  Filter `json:"filter,omitzero"`
-	Take    Take   `json:"take"`
-	From    string `json:"from,omitempty"`
-	Exclude string `json:"exclude,omitempty"`
-	Range   int    `json:"range,omitempty"` // real reach in cells; 0 = unlimited
+	ID          string `json:"id"`
+	Side        string `json:"side"`
+	Area        string `json:"area,omitempty"`
+	Order       string `json:"order,omitempty"`
+	Filter      Filter `json:"filter,omitzero"`
+	Take        Take   `json:"take"`
+	TakePercent int    `json:"takePercent,omitempty"` // share of eligible targets, rounded up
+	From        string `json:"from,omitempty"`
+	Exclude     string `json:"exclude,omitempty"`
+	Range       int    `json:"range,omitempty"` // real reach in cells; 0 = unlimited
 }
 
 type Effect struct {
@@ -159,6 +160,7 @@ type Move struct {
 
 type Skill struct {
 	ID            string          `json:"id"`
+	Template      string          `json:"template,omitempty"` // source of a hero-specific rule
 	Name          string          `json:"name"`
 	Note          string          `json:"note,omitempty"`
 	Desc          string          `json:"desc,omitempty"` // replaces the generated text shown to players
@@ -361,6 +363,10 @@ func (c *Config) Validate() error {
 			filter(gp+".filter", g.Filter)
 			if g.Take == 0 {
 				bad(gp+".take", `must be 1..9 or "all"`)
+			}
+			rng(gp+".takePercent", int64(g.TakePercent), 0, 100)
+			if g.TakePercent != 0 && g.Take != All {
+				bad(gp+".takePercent", "percentage requires take=all")
 			}
 			if (g.Side == "attacker" || g.Side == "victim") && !hasParties {
 				bad(gp+".side", "%q needs a hit, damage, kill or death trigger", g.Side)

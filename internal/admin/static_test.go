@@ -81,6 +81,26 @@ func TestWebUIRevalidatesWithETag(t *testing.T) {
 	}
 }
 
+func TestWebUIAllowsConfiguredGameFrame(t *testing.T) {
+	e := newEnv(t)
+	for _, test := range []struct{ address, source string }{
+		{"http://127.0.0.1:8793/play?mode=h5", "http://127.0.0.1:8793"},
+		{"https://play.example.org/v1/", "https://play.example.org"},
+		{"https://*.example.org", ""},
+		{"https://user@play.example.org", ""},
+		{"", ""},
+	} {
+		if err := e.st.SetClientConfig("h5", "h5_game_url", test.address); err != nil {
+			t.Fatal(err)
+		}
+		res, _ := get(t, e, "/")
+		want := strings.TrimSpace(contentSecurityPolicy + " " + test.source)
+		if got := res.Header.Get("Content-Security-Policy"); got != want {
+			t.Errorf("%q: %q, want %q", test.address, got, want)
+		}
+	}
+}
+
 func TestWebUIServesFilesOnly(t *testing.T) {
 	e := newEnv(t)
 	for _, p := range []string{"/pages/", "/pages", "/web/", "/web/index.html", "/nothing.js", "/%2e%2e/server.go", "/../../etc/passwd", "/index.html/", "//", "/static.go"} {

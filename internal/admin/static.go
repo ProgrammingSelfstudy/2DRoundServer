@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -21,7 +23,17 @@ var webFiles embed.FS
 // Element Plus and Vue bind inline style attributes and inject component styles.
 // Only styles allow unsafe-inline; executable scripts, fonts and API calls stay same-origin.
 const contentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-	"font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	"font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; frame-src 'self'"
+
+var frameHost = regexp.MustCompile(`^(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?$`)
+
+func h5FrameOrigin(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || !frameHost.MatchString(u.Host) {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
 
 var contentTypes = map[string]string{
 	".html":  "text/html; charset=utf-8",
@@ -42,7 +54,7 @@ var contentTypes = map[string]string{
 
 // staticHandler serves the embedded UI. It serves files only: a directory, an
 // unknown path or anything under /api/ is a 404, never a listing or a fallback page.
-func staticHandler() http.Handler {
+func (s *Server) staticHandler() http.Handler {
 	root, _ := fs.Sub(webFiles, "ui")
 	etags := map[string]string{}
 	fs.WalkDir(root, ".", func(p string, d fs.DirEntry, err error) error {
@@ -91,7 +103,14 @@ func staticHandler() http.Handler {
 		if ct, ok := contentTypes[path.Ext(name)]; ok {
 			h.Set("Content-Type", ct)
 		}
-		h.Set("Content-Security-Policy", contentSecurityPolicy)
+		policy := contentSecurityPolicy
+		if name == "index.html" {
+			cfg, _ := s.Store.ClientConfig("h5")
+			if origin := h5FrameOrigin(cfg["h5_game_url"]); origin != "" {
+				policy += " " + origin
+			}
+		}
+		h.Set("Content-Security-Policy", policy)
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-cache") // revalidate: the ETag makes that cheap

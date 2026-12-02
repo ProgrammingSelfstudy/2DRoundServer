@@ -585,6 +585,8 @@ func TestAdventureMineFloorContinues(t *testing.T) {
 	advForm(t, e, c, role)
 	c.send(20600, proto.Message{})
 	c.waitFor(20600)
+	c.send(1169, nil) // The adventure handler saves state after sending its reply.
+	c.waitFor(1169)
 	st := e.advState(t, role)
 	st.buildFloor(10)
 	st.PassID = 10
@@ -599,6 +601,8 @@ func TestAdventureMineFloorContinues(t *testing.T) {
 	if r := c.waitFor(20620); r.Int("code") != 2 {
 		t.Fatalf("continue: %v", r)
 	}
+	c.send(1169, nil)
+	c.waitFor(1169)
 	if st := e.advState(t, role); st.Floor != 11 || st.PassID != 11 {
 		t.Fatalf("floor %d pass %d", st.Floor, st.PassID)
 	}

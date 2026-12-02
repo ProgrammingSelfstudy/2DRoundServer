@@ -37,21 +37,35 @@ func scanPay(sc interface{ Scan(...any) error }) (*PayOrder, error) {
 	return &o, wrapNoRows(err)
 }
 
-// CreatePayOrder opens an order; the number is made by the caller and must be new.
+var ErrPendingOrderLimit = errors.New("too many orders wait for payment")
+
+// CreatePayOrder opens an order without applying a pending quota (e.g. an immediate debit).
 func (s *Store) CreatePayOrder(o PayOrder) (*PayOrder, error) {
+	return s.CreatePayOrderWithLimit(o, 0)
+}
+
+// CreatePayOrderWithLimit checks the pending quota and reserves its slot in the same write.
+func (s *Store) CreatePayOrderWithLimit(o PayOrder, limit int) (*PayOrder, error) {
 	o.CreatedAt = s.unix()
-	res, err := s.db.Exec(`INSERT INTO pay_orders(order_no,rid,srv_id,charge_id,amount_cents,status,created_at,offer_id) VALUES(?,?,?,?,?,0,?,?)
-		ON CONFLICT(rid,offer_id) WHERE offer_id<>0 AND status IN (0,1) DO NOTHING`,
-		o.OrderNo, o.RID, o.SrvID, o.ChargeID, o.AmountCents, o.CreatedAt, o.OfferID)
+	res, err := s.db.Exec(`INSERT INTO pay_orders(order_no,rid,srv_id,charge_id,amount_cents,status,created_at,offer_id)
+		SELECT ?,?,?,?,?,0,?,? WHERE ?=0 OR (SELECT COUNT(*) FROM pay_orders WHERE rid=? AND status=0) < ?`,
+		o.OrderNo, o.RID, o.SrvID, o.ChargeID, o.AmountCents, o.CreatedAt, o.OfferID, limit, o.RID, limit)
+	if isUnique(err) {
+		return nil, ErrConflict
+	}
 	if err != nil {
 		return nil, err
 	}
-	if count, _ := res.RowsAffected(); count == 0 {
-		return nil, ErrConflict
+	count, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
 	}
-	o.ID, _ = res.LastInsertId()
+	if count == 0 {
+		return nil, ErrPendingOrderLimit
+	}
+	o.ID, err = res.LastInsertId()
 	o.Status = PayWaiting
-	return &o, nil
+	return &o, err
 }
 
 func (s *Store) PayOfferStatus(rid, offerID int64) (int, error) {
@@ -169,11 +183,22 @@ func (s *Store) RoleCharge(rid int64) (*RoleCharge, error) {
 // ConfirmPayOrder marks a waiting order paid, credits what it delivers and adds it to the role's totals, in one
 // transaction. ErrConflict, changing nothing, when the order is not waiting (it was confirmed or cancelled already).
 func (s *Store) ConfirmPayOrder(no, operator, note string, vipExp int64, gainAssets, gainItems map[int64]int64) (*PayOrder, error) {
-	tx, err := s.db.Begin()
+	if scoped, ok := s.db.(*transactionDB); ok {
+		return s.confirmPayOrder(scoped.Tx, no, operator, note, vipExp, gainAssets, gainItems)
+	}
+	var order *PayOrder
+	err := s.withTransaction(func(scoped *Store, tx *sql.Tx) error {
+		var err error
+		order, err = scoped.confirmPayOrder(tx, no, operator, note, vipExp, gainAssets, gainItems)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	return order, nil
+}
+
+func (s *Store) confirmPayOrder(tx *sql.Tx, no, operator, note string, vipExp int64, gainAssets, gainItems map[int64]int64) (*PayOrder, error) {
 	o, err := scanPay(tx.QueryRow(`SELECT `+payCols+` FROM pay_orders WHERE order_no=?`, no))
 	if err != nil {
 		return nil, err
@@ -210,9 +235,6 @@ func (s *Store) ConfirmPayOrder(no, operator, note string, vipExp int64, gainAss
 	if _, err := tx.Exec(`INSERT INTO role_charge(rid,total_cents,vip_exp,bought,first_at,last_at) VALUES(?,?,?,?,?,?)
 		ON CONFLICT(rid) DO UPDATE SET total_cents=excluded.total_cents,vip_exp=excluded.vip_exp,bought=excluded.bought,first_at=excluded.first_at,last_at=excluded.last_at`,
 		o.RID, c.TotalCents, c.VIPExp, string(b), c.FirstAt, now); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	o.Status, o.PaidAt, o.Operator, o.Note = PayDone, now, operator, note

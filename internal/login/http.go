@@ -21,9 +21,10 @@ import (
 )
 
 type Server struct {
-	Store *store.Store
-	Cfg   *config.Config
-	Log   *log.Logger
+	Store     *store.Store
+	Cfg       *config.Config
+	Log       *log.Logger
+	admission loginAdmission
 }
 
 const platform = "symlf" // PLATFORM_NAME in the client's config.lua
@@ -147,8 +148,7 @@ func (s *Server) serverList(w http.ResponseWriter, r *http.Request) {
 		serverEntry(def, s.payHost()), strings.Join(entries, ", "))
 }
 
-// makeToken issues a username-only token for the 1164 args. H5 accounts with a
-// password get their token from userLogin. The Lua reply carries it in msg.
+// makeToken bootstraps a new guest or exchanges a verified session for the gateway.
 func (s *Server) makeToken(w http.ResponseWriter, r *http.Request) {
 	plat, user, ok := tokenUsername(w, r)
 	if !ok {
@@ -158,22 +158,41 @@ func (s *Server) makeToken(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{code=0, msg="missing username"}`)
 		return
 	}
-	findAccount := s.Store.FindOrCreateAccount
-	if plat == store.PlatformH5 && !s.Cfg.LoginHTTP.AutoRegister {
-		findAccount = s.Store.AccountByName
-	}
-	acc, err := findAccount(plat, user)
-	if err != nil || acc.Status != 1 {
-		fmt.Fprint(w, `{code=0, msg="account unavailable"}`)
-		return
-	}
 	ttl := int64(s.Cfg.LoginHTTP.TokenTTLHours) * 3600
-	issueToken := s.Store.IssueToken
-	if plat == store.PlatformH5 {
-		issueToken = s.Store.IssuePasswordlessToken
+	var tok string
+	var err error
+	if r.Header.Get("Authorization") == "" {
+		if !s.Cfg.LoginHTTP.AutoRegister || len(user) > 128 {
+			fmt.Fprint(w, `{code=0, msg="account unavailable"}`)
+			return
+		}
+		if !s.admission.enter(w, r, plat, user) {
+			return
+		}
+		defer s.admission.leave()
+		err = s.Store.AdminTransaction(func(tx *store.Store) error {
+			acc, err := tx.CreateAccount(plat, user, "", "")
+			if err != nil {
+				return err
+			}
+			tok, err = tx.IssuePasswordlessToken(acc.ID, ttl)
+			return err
+		})
+	} else {
+		var acc *store.Account
+		acc, err = s.authenticated(r)
+		if err == nil {
+			switch {
+			case acc.Platform != plat || acc.Account != user:
+				err = store.ErrNotFound
+			case acc.PasswordHash == "":
+				tok, err = s.Store.IssuePasswordlessToken(acc.ID, ttl)
+			default:
+				tok = bearer(r)
+			}
+		}
 	}
-	tok, err := issueToken(acc.ID, ttl)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
 		fmt.Fprint(w, `{code=0, msg="account unavailable"}`)
 		return
 	}
@@ -194,17 +213,29 @@ func (s *Server) userLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if len(pass) == 0 || len(pass) > 72 || len(user) == 0 || len(user) > 128 {
+		fmt.Fprint(w, `{msg="207"}`)
+		return
+	}
+	if !s.admission.enter(w, r, plat, user) {
+		return
+	}
+	defer s.admission.leave()
 	acc, err := s.Store.AccountByName(plat, user)
 	if errors.Is(err, store.ErrNotFound) {
 		if !s.Cfg.LoginHTTP.AutoRegister || user == "" {
 			fmt.Fprint(w, `{msg="206"}`)
 			return
 		}
-		h, _ := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+		h, hashErr := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+		if hashErr != nil {
+			http.Error(w, "password", 500)
+			return
+		}
 		acc, err = s.Store.CreateAccount(plat, user, string(h), "")
-		if plat == store.PlatformH5 && errors.Is(err, store.ErrConflict) {
+		if errors.Is(err, store.ErrConflict) {
 			acc, err = s.Store.AccountByName(plat, user)
-			if err == nil && !s.verifyAccountPassword(w, acc, pass) {
+			if err == nil && !s.verifyAccountPassword(w, r, acc, pass) {
 				return
 			}
 		}
@@ -215,7 +246,7 @@ func (s *Server) userLogin(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		http.Error(w, "lookup", http.StatusInternalServerError)
 		return
-	} else if !s.verifyAccountPassword(w, acc, pass) {
+	} else if !s.verifyAccountPassword(w, r, acc, pass) {
 		return
 	}
 	// The client keeps this reply's msg in a global and later sends it as the
@@ -228,14 +259,14 @@ func (s *Server) userLogin(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `{code=1, msg=%s}`, luaStr(tok))
 }
 
-func (s *Server) verifyAccountPassword(w http.ResponseWriter, acc *store.Account, pass string) bool {
+func (s *Server) verifyAccountPassword(w http.ResponseWriter, r *http.Request, acc *store.Account, pass string) bool {
 	if acc.Status == 1 && acc.PasswordHash == "" {
-		// The token endpoint created this account without a password.
-		hash, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
-		if acc.Platform != store.PlatformH5 {
-			s.Store.SetAccountPassword(acc.ID, string(hash))
-			return true
+		owner, authErr := s.authenticated(r)
+		if authErr != nil || owner.ID != acc.ID {
+			fmt.Fprint(w, `{msg="207"}`)
+			return false
 		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
 		if err == nil {
 			acc, err = s.Store.ClaimAccountPassword(acc.ID, string(hash))
 		}
@@ -273,7 +304,15 @@ func (s *Server) userReg(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{msg="204"}`)
 		return
 	}
-	h, _ := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+	if !s.admission.enter(w, r, plat, user) {
+		return
+	}
+	defer s.admission.leave()
+	h, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+	if err != nil {
+		http.Error(w, "password", 500)
+		return
+	}
 	if _, err := s.Store.CreateAccount(plat, user, string(h), ""); errors.Is(err, store.ErrConflict) {
 		fmt.Fprint(w, `{msg="200"}`)
 		return

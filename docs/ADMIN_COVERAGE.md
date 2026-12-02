@@ -47,6 +47,9 @@ go test ./internal/admincoverage ./internal/game -run 'Test(AdminCoverage|Scan|R
 
 2026-11-05新增 `role_power` 的只读登记，用于查看10306历史战力峰值；不开放编辑或重置。当前源码扫描为363处持久化调用、80项玩家模块、31项全服模块、99张显式表、88个模块常量。前文阶段统计保留历史口径，当前运行时共111项登记。
 
+支付授权迁移后，扫描共计 103 张显式表。一次性支付票据与玩家登录令牌均不向通用后台接口开放。
+
+
 原始JSON和充值专用视图均只读。专用视图在新解码的内存副本中复用现有activate/view/roll；不调用会保存或发奖的游戏loader。重置仅superadmin，先核对网关离线状态，再持同一角色付款锁检查白名单/读before，最后比较before并将写入与审计同事务提交。`all`只在首充窗口显式开放；不提供JSON编辑。
 
 | 范围 | 模块键 | 中文名/对应窗口 | 当前后台能力 | 后续拟提供 | 缺口或限制原因 | 源码依据 |
@@ -230,6 +233,7 @@ go test ./internal/admincoverage ./internal/game -run 'Test(AdminCoverage|Scan|R
 | table | `invite_claims` | 邀请奖励领取 | 表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [010_invite.sql](../internal/store/migrations/010_invite.sql) |
 | table | `invite_codes` | 邀请码 | 表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [010_invite.sql](../internal/store/migrations/010_invite.sql) |
 | table | `login_tokens` | 玩家登录凭据 | 不提供：登录凭据 | 保留专用入口/不提供通用表视图 | 不提供：登录凭据 | [001_init.sql](../internal/store/migrations/001_init.sql) |
+| table | `payment_tickets` | 一次性支付授权 | 临时支付凭据 | 保留专用入口/不提供通用表视图 | 临时支付凭据 | [079_payment_tickets.sql](../internal/store/migrations/079_payment_tickets.sql) |
 | table | `mail_attachments` | 邮件附件/邮件页 | 全局发件历史附件及领取汇总（read）；表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [001_init.sql](../internal/store/migrations/001_init.sql) |
 | table | `mails` | 邮件主记录/邮件页 | 发件历史、详情及发送（read/write）；表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [001_init.sql](../internal/store/migrations/001_init.sql) |
 | table | `module_state` | 玩家模块JSON容器 | 已有状态列表/原始JSON查看（read）；生产重置白名单为空；有专用页：玩家模块API | 保留专用入口/不提供通用表视图 | 有专用页：玩家模块API | [045_module_state.sql](../internal/store/migrations/045_module_state.sql) |

@@ -128,7 +128,7 @@ func (s *Store) issueToken(accountID int64, ttlSeconds int64, passwordless bool)
 	}
 	tok := hex.EncodeToString(b[:])
 	now := s.unix()
-	s.db.Exec(`DELETE FROM login_tokens WHERE expires_at < ?`, now)
+
 	if passwordless {
 		r, err := s.db.Exec(`INSERT INTO login_tokens(token,account_id,expires_at)
 			SELECT ?,id,? FROM accounts WHERE id=? AND status=1 AND password_hash=''`, tok, now+ttlSeconds, accountID)
@@ -194,4 +194,9 @@ func (s *Store) ClaimAccountPassword(id int64, hash string) (*Account, error) {
 		return nil, err
 	}
 	return acc, tx.Commit()
+}
+
+func (s *Store) PruneLoginTokens() error {
+	_, err := s.db.Exec(`DELETE FROM login_tokens WHERE expires_at < ?`, s.unix())
+	return err
 }

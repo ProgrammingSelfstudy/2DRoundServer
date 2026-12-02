@@ -109,13 +109,20 @@ func (s *Store) migrate() error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(string(body)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("migration %s: %w", n, err)
-		}
-		if _, err := tx.Exec(`INSERT INTO schema_migrations(name, applied_at) VALUES(?,?)`, n, s.unix()); err != nil {
+		// Login, gateway and admin can start together. Only the process that
+		// inserts the marker executes the SQL. A failure rolls both back.
+		marker, err := tx.Exec(`INSERT INTO schema_migrations(name, applied_at) VALUES(?,?) ON CONFLICT(name) DO NOTHING`, n, s.unix())
+		if err != nil {
 			tx.Rollback()
 			return err
+		}
+		claimed, err := marker.RowsAffected()
+		if err == nil && claimed != 0 {
+			_, err = tx.Exec(string(body))
+		}
+		if err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %s: %w", n, err)
 		}
 		if err := tx.Commit(); err != nil {
 			return err

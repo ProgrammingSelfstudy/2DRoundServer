@@ -84,7 +84,9 @@ type Server struct {
 	MaxConnsPerIP int
 	// LoginTimeout is how long a connection may stay without a logged-in account
 	// (0 = the same as Idle): clients that connect and say nothing are dropped early.
-	LoginTimeout time.Duration
+	LoginTimeout     time.Duration
+	MaxPendingLogins int
+	pendingLogins    int
 	// Verbose logs every received and sent command (id and size, never payload contents).
 	Verbose bool
 	Log     *log.Logger
@@ -115,6 +117,9 @@ func (s *Server) init() {
 	if s.Router == nil {
 		s.Router = NewRouter()
 	}
+	if s.MaxPendingLogins <= 0 {
+		s.MaxPendingLogins = 256
+	}
 	if s.Idle == 0 {
 		s.Idle = 120 * time.Second
 	}
@@ -128,6 +133,10 @@ func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	s.init()
 	s.ln = ln
+	if s.closing {
+		s.mu.Unlock()
+		return ln.Close()
+	}
 	s.mu.Unlock()
 	for {
 		c, err := ln.Accept()
@@ -137,10 +146,14 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 			return err
 		}
-		s.wg.Add(1)
+		if !s.reserveLogin() {
+			c.Close()
+			continue
+		}
+		accepted := time.Now()
 		go func() {
 			defer s.wg.Done()
-			s.handleConn(c)
+			s.handleConn(c, accepted)
 		}()
 	}
 }
@@ -152,10 +165,14 @@ func (s *Server) Close() {
 	if s.ln != nil {
 		s.ln.Close()
 	}
+	sessions := make([]*Session, 0, len(s.conns))
 	for c := range s.conns {
-		c.Close()
+		sessions = append(sessions, c)
 	}
 	s.mu.Unlock()
+	for _, c := range sessions {
+		c.Close()
+	}
 	s.wg.Wait()
 }
 
@@ -168,19 +185,40 @@ func clientIP(c net.Conn) string {
 	return addr
 }
 
-// readLimit is how long the next read may wait: a connection that has not logged in
-// yet gets the shorter LoginTimeout.
-func (s *Server) readLimit(sess *Session) time.Duration {
-	if s.LoginTimeout > 0 && s.LoginTimeout < s.Idle && sess.Account() == nil {
-		return s.LoginTimeout
+// Reserve capacity before spawning a TCP session or upgrading a WebSocket.
+func (s *Server) reserveLogin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || s.pendingLogins >= s.MaxPendingLogins {
+		return false
 	}
-	return s.Idle
+	s.wg.Add(1)
+	s.pendingLogins++
+	return true
 }
 
-func (s *Server) handleConn(c net.Conn) {
-	sess := &Session{srv: s, conn: c, Remote: c.RemoteAddr().String(), Connected: s.Now()}
+func (s *Server) releaseLogin() {
+	s.mu.Lock()
+	s.pendingLogins--
+	s.mu.Unlock()
+}
+
+func (s *Server) handleConn(c net.Conn, accepted time.Time) {
+	loginTimeout := s.LoginTimeout
+	if loginTimeout <= 0 || loginTimeout > s.Idle {
+		loginTimeout = s.Idle
+	}
+	loginDeadline := accepted.Add(loginTimeout)
+	sess := &Session{srv: s, conn: c, Remote: c.RemoteAddr().String(), Connected: s.Now(), out: make(chan pendingWrite, 32), done: make(chan struct{})}
+	sess.releaseLogin = s.releaseLogin
+	defer sess.authOnce.Do(sess.releaseLogin)
 	ip := clientIP(c)
 	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		c.Close()
+		return
+	}
 	if s.perIP == nil {
 		s.perIP = map[string]int{}
 	}
@@ -193,8 +231,11 @@ func (s *Server) handleConn(c net.Conn) {
 	s.perIP[ip]++
 	s.conns[sess] = struct{}{}
 	s.mu.Unlock()
+	writerDone := make(chan struct{})
+	go func() { defer close(writerDone); sess.writeLoop() }()
 	defer func() {
 		sess.Close()
+		<-writerDone
 		if r := sess.Role(); r != nil {
 			s.Hub.Unregister(r.RID, sess)
 		}
@@ -212,7 +253,7 @@ func (s *Server) handleConn(c net.Conn) {
 	s.Log.Printf("gw %s connected", sess.Remote)
 
 	br := bufio.NewReader(c)
-	c.SetReadDeadline(time.Now().Add(s.readLimit(sess)))
+	c.SetReadDeadline(loginDeadline)
 	// The real client sends the 23-byte handshake first (confirmed on device).
 	// Frames start with flags=0, the handshake with 'g', so one byte tells them
 	// apart; a client that skips the handshake is tolerated.
@@ -223,7 +264,13 @@ func (s *Server) handleConn(c net.Conn) {
 		}
 	}
 	for {
-		c.SetReadDeadline(time.Now().Add(s.readLimit(sess)))
+		deadline := loginDeadline
+		if sess.Account() != nil {
+			deadline = time.Now().Add(s.Idle)
+		} else if !time.Now().Before(loginDeadline) {
+			return
+		}
+		c.SetReadDeadline(deadline)
 		fr, err := proto.ReadFrame(br)
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && !isTimeout(err) {

@@ -23,7 +23,7 @@
 - `chat_offline`仅元数据，不查询正文；`message_bytes`为数据库计算的正文UTF-8字节长度，原始`len`是游戏内容类型标志，不当作长度返回。
 - `replays`仅元数据（含最大4KB的meta预览），不查询战斗脚本`data`。
 - 订单仍使用 `/api/roles/{id}/charge` 与支付页，不重复实现。
-- `admins`、`audit_logs`、`login_tokens`、`schema_migrations`、`accounts`、`pay_config`、`pay_orders`、`redeem_codes`、`module_state`、`global_state`不进入此注册表。逐表原因见覆盖清单；账号密码、第三方身份凭据和会话凭据不会借表视图暴露。
+- `admins`、`audit_logs`、`login_tokens`、`payment_tickets`、`schema_migrations`、`accounts`、`pay_config`、`pay_orders`、`redeem_codes`、`module_state`、`global_state`不进入此注册表。逐表原因见覆盖清单；账号密码、第三方身份凭据和会话凭据不会借表视图暴露。
 
 这些API直接只读已持久化的专用表，不调用游戏loader、领取或结算逻辑，不推进游戏状态。全服JSON模块及赛季仍只经网关接口。此阶段不改玩法、不新增任意编辑或清空能力。
 

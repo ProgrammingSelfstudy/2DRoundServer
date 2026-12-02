@@ -20,8 +20,7 @@ import (
 // answer as a toast (`message(response)`). On success the answer is the 快乐币 left, as plain text; the diamonds, the 快乐币 and
 // the rest of the state arrive on the game connection a moment before the answer. Anything else is a message for the player.
 //
-// The original asks for nothing but names, so anyone who knew an account name could spend its 快乐币. Here the role must belong
-// to the account in `name` and be online (a real payment is clicked inside the game), which the gateway says.
+// Debit authorization is issued by authorizePayment and consumed with the order.
 func (s *Server) payWeb(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -35,6 +34,11 @@ func (s *Server) payWeb(w http.ResponseWriter, r *http.Request) {
 	pid, err3 := strconv.ParseInt(q.Get("productId"), 10, 64)
 	if err1 != nil || err2 != nil || err3 != nil {
 		fmt.Fprint(w, "充值参数错误")
+		return
+	}
+	ticket := r.Header.Get("Payment-Ticket")
+	if ticket == "" {
+		http.Error(w, "请在游戏内授权支付", http.StatusUnauthorized)
 		return
 	}
 	role, err := s.Store.RoleByID(rid)
@@ -52,12 +56,23 @@ func (s *Server) payWeb(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "账号与角色不符")
 		return
 	}
-	if online, known := s.roleOnline(rid); known && !online {
+	if err := s.Store.CheckPaymentTicket(ticket, rid, pid, money); err != nil {
+		if errors.Is(err, store.ErrPaymentAuthorization) {
+			http.Error(w, "支付授权失效", http.StatusForbidden)
+		} else {
+			http.Error(w, "支付服务暂不可用", http.StatusServiceUnavailable)
+		}
+		return
+	}
+	if online, known := s.roleOnline(rid); !known || !online {
 		fmt.Fprint(w, "请在游戏内充值")
 		return
 	}
-	res, err := game.PayWebCharge(s.Store, role, pid, money, time.Now())
+	res, err := game.PayWebWithTicket(s.Store, role, pid, money, time.Now(), ticket)
 	switch {
+	case errors.Is(err, store.ErrPaymentAuthorization):
+		http.Error(w, "支付授权失效", http.StatusForbidden)
+		return
 	case errors.Is(err, game.ErrNoKlb):
 		fmt.Fprint(w, "快乐币不足")
 		return
@@ -68,12 +83,10 @@ func (s *Server) payWeb(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprint(w, "该商品暂时无法购买")
 		return
-	case err != nil && res == nil:
+	case err != nil:
 		s.Log.Printf("pay_web: role %d product %d: %v", rid, pid, err)
 		http.Error(w, "pay", http.StatusInternalServerError)
 		return
-	case err != nil:
-		s.Log.Printf("pay_web: role %d product %d delivered, but: %v", rid, pid, err) // e.g. only the 充值返利 mail failed
 	}
 	s.pushCharge(rid, res.Gold, res.MailID, res.Redbag)
 	fmt.Fprint(w, res.KlbLeft)

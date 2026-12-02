@@ -1,12 +1,12 @@
 package game
 
 import (
+	"crypto/rand"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"math/rand"
 	"sort"
 	"strings"
 	"time"
@@ -152,7 +152,7 @@ func vipLevelFor(exp int64) int {
 var (
 	ErrNoProduct   = errors.New("no such product")
 	ErrNotPayable  = errors.New("this product cannot be paid for yet")
-	ErrTooManyOpen = errors.New("too many orders wait for payment")
+	ErrTooManyOpen = store.ErrPendingOrderLimit
 	ErrNoKlb       = errors.New("not enough 快乐币")
 	ErrPriceMoney  = errors.New("the money does not match the product")
 )
@@ -162,11 +162,6 @@ func errNotPayable(why string) error { return fmt.Errorf("%w: %s", ErrNotPayable
 
 // maxOpenOrders is how many unpaid orders a role may hold at once.
 const maxOpenOrders = 5
-
-// NewOrderNo makes an order number.
-func NewOrderNo(now time.Time, rid int64) string {
-	return fmt.Sprintf("P%s%d%04d", now.In(dayZone).Format("20060102150405"), rid, rand.Intn(10000))
-}
 
 func chargeOrderOffer(st *store.Store, role *store.Role, p ChargeProduct, now time.Time) (int64, error) {
 	if role == nil || !ChargeDeliverable(p) {
@@ -225,20 +220,28 @@ func CreateChargeOrder(st *store.Store, role *store.Role, chargeID int64, now ti
 	if err != nil {
 		return nil, err
 	}
-	if n, err := st.PendingPayOrders(role.RID); err != nil {
-		return nil, err
-	} else if n >= maxOpenOrders {
-		return nil, ErrTooManyOpen
-	}
-	return openChargeOrder(st, role, p, offerID, now)
+	return openChargeOrder(st, role, p, offerID, maxOpenOrders)
 }
 
-func openChargeOrder(st *store.Store, role *store.Role, p ChargeProduct, offerID int64, now time.Time) (*store.PayOrder, error) {
-	o, err := st.CreatePayOrder(store.PayOrder{OrderNo: NewOrderNo(now, role.RID), RID: role.RID, SrvID: role.SrvID, ChargeID: p.ID, AmountCents: p.Cents(), OfferID: offerID})
+func openChargeOrder(st *store.Store, role *store.Role, p ChargeProduct, offerID int64, limit int) (*store.PayOrder, error) {
+	o, err := st.CreatePayOrderWithLimit(store.PayOrder{OrderNo: "P" + rand.Text(), RID: role.RID, SrvID: role.SrvID, ChargeID: p.ID, AmountCents: p.Cents(), OfferID: offerID}, limit)
 	if errors.Is(err, store.ErrConflict) {
 		return nil, errNotPayable("there is already an order for this offer")
 	}
 	return o, err
+}
+
+// Acquire gameplay locks before the database transaction, in the same order as other guild operations.
+func lockChargeProduct(st *store.Store, rid, product int64) func() {
+	unlock := st.LockRoleCharge(rid)
+	if _, isRedbag := redbagProducts[product]; !isRedbag {
+		return unlock
+	}
+	redbagMu.Lock()
+	return func() {
+		redbagMu.Unlock()
+		unlock()
+	}
 }
 
 // ConfirmChargeOrder takes the money of an order as received: delivers the product, adds the VIP experience and raises the VIP
@@ -248,10 +251,17 @@ func ConfirmChargeOrder(st *store.Store, no, operator, note string) (*store.PayO
 	if err != nil {
 		return nil, err
 	}
-	unlock := st.LockRoleCharge(o.RID)
+	unlock := lockChargeProduct(st, o.RID, o.ChargeID)
 	defer unlock()
-	o, _, err = confirmChargeLocked(st, no, operator, note, 0)
-	return o, err
+	err = st.AdminTransaction(func(tx *store.Store) error {
+		var err error
+		o, _, err = confirmChargeLocked(tx, no, operator, note, 0)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return o, nil
 }
 
 // confirmChargeLocked is ConfirmChargeOrder with the role's charge lock already held. With spendKlb > 0 the order is paid in 快乐币
@@ -344,14 +354,15 @@ func confirmChargeLocked(st *store.Store, no, operator, note string, spendKlb in
 			return o, extra, err
 		}
 	}
-	if rc, err = st.RoleCharge(o.RID); err == nil {
-		if lev := vipLevelFor(rc.VIPExp); lev > role.VIPLev {
-			if err := st.SetRoleVIP(o.RID, lev); err != nil {
-				return o, extra, err
-			}
+	if rc, err = st.RoleCharge(o.RID); err != nil {
+		return nil, 0, err
+	}
+	if lev := vipLevelFor(rc.VIPExp); lev > role.VIPLev {
+		if err := st.SetRoleVIP(o.RID, lev); err != nil {
+			return nil, 0, err
 		}
 	}
-	return o, extra, err
+	return o, extra, nil
 }
 
 // PayableProducts is the catalog, with diamond tiers first and other deliverable products ordered by ID.

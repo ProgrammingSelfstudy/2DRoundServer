@@ -207,9 +207,12 @@ func TestServerListComesFromDatabase(t *testing.T) {
 // name. Both hand out distinct tokens that resolve to their own account.
 func TestH5TokenBelongsToTheH5Account(t *testing.T) {
 	s, ts := newTestServer(t)
+	sessions := make(map[string]string)
 	token := func(q string) string {
 		t.Helper()
-		_, b := get(t, "POST", ts.URL+"/index.php/userlogin/yxmmdasba?a=&username=tokuser&timestamp=1"+q)
+		w := recordAuthenticatedForm(s.Handler(), "POST", "/index.php/userlogin/yxmmdasba?a=&username=tokuser&timestamp=1"+q, "", sessions[q])
+		b := w.Body.String()
+		sessions[q] = loginToken(t, w)
 		const head, tail = `{code=1, msg="`, `"}`
 		if !strings.HasPrefix(b, head) || !strings.HasSuffix(b, tail) {
 			t.Fatalf("no token in %q (query %q)", b, q)

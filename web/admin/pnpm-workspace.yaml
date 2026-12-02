@@ -1,8 +1,12 @@
 packages:
   - .
-# Only native/runtime setup for these dependencies may run during installation.
-# No upstream Husky/prepare script is retained in package.json.
 onlyBuiltDependencies:
   - '@parcel/watcher'
   - esbuild
   - vue-demi
+overrides:
+  yaml@>=2.0.0 <2.8.3: '>=2.8.3'
+  echarts@<6.1.0: '>=6.1.0'
+  minimatch@>=7.0.0 <11.0.1: '>=11.0.1'
+  minimatch@>=7.4.0 <=11.0.7: '>=11.0.8'
+  terser@>=5.0.0 <5.51.3: '>=5.51.3'

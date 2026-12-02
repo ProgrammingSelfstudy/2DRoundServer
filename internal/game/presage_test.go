@@ -142,6 +142,8 @@ func TestPresageBuyCoinsAndDayReset(t *testing.T) {
 	c.waitFor(16694)
 	c.send(16691, proto.Message{"type": 2})
 	c.waitFor(16691)
+	c.send(1169, nil) // The refresh handler saves its state after replying.
+	c.waitFor(1169)
 	st := e.presageState(t, role)
 	st.Day-- // yesterday's treasure
 	if err := e.st.SaveState(role.RID, presageModule, st); err != nil {
@@ -152,7 +154,7 @@ func TestPresageBuyCoinsAndDayReset(t *testing.T) {
 	if b.Int("ref_2") != 0 || b.Int("status_2") != 0 {
 		t.Fatalf("the day did not reset: %v", b)
 	}
-	if got := e.presageState(t, role).Kinds[2].Count; got != 1 {
+	if got := b.Arr("predict_data")[1].Int("count"); got != 1 {
 		t.Fatalf("pity count lost on reset: %d", got)
 	}
 }

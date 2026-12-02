@@ -29,6 +29,38 @@ type PayWebResult struct {
 // PayWebCharge pays a product with 快乐币: money is the yuan the client sent and must be the product's price. The 快乐币 products
 // themselves cannot be bought this way (they are what is paid with). ErrNoKlb when the role has too few; nothing changes then.
 func PayWebCharge(st *store.Store, role *store.Role, productID, money int64, now time.Time) (*PayWebResult, error) {
+	return payWebTransaction(st, role, productID, money, now, "")
+}
+
+// PayWebWithTicket consumes the authorization in the same transaction as the debit.
+func PayWebWithTicket(st *store.Store, role *store.Role, productID, money int64, now time.Time, ticket string) (*PayWebResult, error) {
+	if ticket == "" {
+		return nil, store.ErrPaymentAuthorization
+	}
+	return payWebTransaction(st, role, productID, money, now, ticket)
+}
+
+func payWebTransaction(st *store.Store, role *store.Role, productID, money int64, now time.Time, ticket string) (*PayWebResult, error) {
+	unlock := lockChargeProduct(st, role.RID, productID)
+	defer unlock()
+	var result *PayWebResult
+	err := st.AdminTransaction(func(tx *store.Store) error {
+		if ticket != "" {
+			if err := tx.ConsumePaymentTicket(ticket, role.RID, productID, money); err != nil {
+				return err
+			}
+		}
+		var err error
+		result, err = payWebCharge(tx, role, productID, money, now)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func payWebCharge(st *store.Store, role *store.Role, productID, money int64, now time.Time) (*PayWebResult, error) {
 	p, ok := chargeTable[productID]
 	if !ok {
 		return nil, ErrNoProduct
@@ -36,25 +68,20 @@ func PayWebCharge(st *store.Store, role *store.Role, productID, money int64, now
 	if !ChargeDeliverable(p) || isKlbProduct(p) || productID == oneDimeCharge || fireGiftProducts[productID] {
 		return nil, ErrNotPayable
 	}
-	if money <= 0 || money*100 != p.Cents() {
+	if money <= 0 || p.Cents()%100 != 0 || money != p.Cents()/100 {
 		return nil, ErrPriceMoney
 	}
-	unlock := st.LockRoleCharge(role.RID)
-	defer unlock()
 	offerID, err := chargeOrderOffer(st, role, p, now)
 	if err != nil {
 		return nil, err
 	}
-	o, err := openChargeOrder(st, role, p, offerID, now)
+	o, err := openChargeOrder(st, role, p, offerID, 0)
 	if err != nil {
 		return nil, err
 	}
 	no := o.OrderNo
 	o, extra, err := confirmChargeLocked(st, no, "pay_web", fmt.Sprintf("%d 快乐币", money), money)
 	if err != nil {
-		if o == nil || o.Status != store.PayDone {
-			st.CancelPayOrder(no, "pay_web", err.Error()) // not delivered: do not leave the order waiting
-		}
 		return nil, err
 	}
 	res := &PayWebResult{Order: o, Gold: p.Gold, Extra: extra, Redbag: RedbagOfPayment(st, role, productID, now)}
@@ -65,7 +92,7 @@ func PayWebCharge(st *store.Store, role *store.Role, productID, money int64, now
 			Attachments: []store.Attachment{{Kind: store.AttachAsset, ItemID: 3, Num: extra}},
 		}, []int64{role.RID})
 		if err != nil {
-			return res, err // delivered; only the mail is missing
+			return nil, err
 		}
 		res.MailID = m.ID
 	}

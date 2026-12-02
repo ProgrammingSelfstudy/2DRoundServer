@@ -199,6 +199,7 @@ func TestIdleTimeoutCloses(t *testing.T) {
 func TestHeartbeatKeepsConnectionAlive(t *testing.T) {
 	r := newRig(t, 300*time.Millisecond)
 	c := r.dial()
+	write(t, c, r.frame(1165, nil))
 	br := bufio.NewReader(c)
 	for i := 0; i < 4; i++ {
 		write(t, c, r.frame(1169, nil))
@@ -462,4 +463,57 @@ func TestSafeRecoversAndReports(t *testing.T) {
 	if ran != 2 || !strings.Contains(logs.String(), "PANIC tick: bad tick") {
 		t.Fatalf("ran %d, log %s", ran, logs.String())
 	}
+}
+
+func TestPendingLoginSlotReleasedAtAuthentication(t *testing.T) {
+	r := newRigWith(t, 5*time.Second, func(s *Server) { s.MaxPendingLogins = 1 })
+	a := r.dial()
+	write(t, a, r.frame(1169, nil))
+	r.expectPong(a)
+	r.expectClosed(r.dial())
+	write(t, a, r.frame(1165, nil), r.frame(1169, nil))
+	r.expectPong(a)
+	b := r.dial()
+	write(t, b, r.frame(1169, nil))
+	r.expectPong(b)
+}
+
+func TestPendingHeartbeatCannotRenewLoginDeadline(t *testing.T) {
+	r := newRigWith(t, 5*time.Second, func(s *Server) { s.LoginTimeout = 300 * time.Millisecond })
+	c := r.dial()
+	write(t, c, r.frame(1169, nil))
+	r.expectPong(c)
+	time.Sleep(180 * time.Millisecond)
+	write(t, c, r.frame(1169, nil))
+	r.expectPong(c)
+	c.SetReadDeadline(time.Now().Add(230 * time.Millisecond))
+	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("expected original login deadline to close session: %v", err)
+	}
+}
+
+func TestQueueDropsOnlySlowRecipient(t *testing.T) {
+	r := newRig(t, 5*time.Second)
+	makeSession := func() (*Session, net.Conn) {
+		server, peer := net.Pipe()
+		s := &Session{srv: r.srv, conn: server, out: make(chan pendingWrite, 2), done: make(chan struct{})}
+		t.Cleanup(func() { s.Close(); peer.Close() })
+		return s, peer
+	}
+	slow, _ := makeSession()
+	fast, peer := makeSession()
+	msg := proto.Message{"time": int64(42)}
+	for i := 0; i < cap(slow.out); i++ {
+		if err := slow.Queue(1169, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := slow.Queue(1169, msg); err != ErrClose {
+		t.Fatalf("full queue: %v", err)
+	}
+	go fast.writeLoop()
+	if err := fast.Queue(1169, msg); err != nil {
+		t.Fatal(err)
+	}
+	r.expectPong(peer)
 }

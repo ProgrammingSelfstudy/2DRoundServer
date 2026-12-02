@@ -237,7 +237,7 @@ func (c *ChatService) world(s *gateway.Session, req proto.Message) error {
 		if muted[rid] {
 			return
 		}
-		if err := sess.Send(12761, msg); err != nil {
+		if err := sess.Queue(12761, msg); err != nil {
 			c.Log.Printf("chat: push to role %d: %v", rid, err)
 		}
 	}
@@ -295,7 +295,7 @@ func (m *MailService) Broadcast(msg string) int {
 	push := proto.Message{"role_list": []proto.Message{}, "channel": chatNoticeTop, "len": 0, "msg": msg, "tick": time.Now().Unix()}
 	n := 0
 	m.Hub.Each(func(rid int64, sess *gateway.Session) {
-		if err := sess.Send(12761, push); err != nil {
+		if err := sess.Queue(12761, push); err != nil {
 			m.Log.Printf("broadcast: push to role %d: %v", rid, err)
 			return
 		}

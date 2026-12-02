@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -49,14 +50,11 @@ func (s *Server) WSHandler(o WSOptions) http.Handler {
 		limit = defaultMaxMessage
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		if s.closing {
-			s.mu.Unlock()
-			http.Error(w, "shutting down", http.StatusServiceUnavailable)
+		accepted := time.Now()
+		if !s.reserveLogin() {
+			http.Error(w, "gateway busy", http.StatusServiceUnavailable)
 			return
 		}
-		s.wg.Add(1)
-		s.mu.Unlock()
 		defer s.wg.Done()
 
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -64,6 +62,7 @@ func (s *Server) WSHandler(o WSOptions) http.Handler {
 			CompressionMode: websocket.CompressionDisabled,
 		})
 		if err != nil {
+			s.releaseLogin()
 			return // Accept has already answered the request
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -72,6 +71,6 @@ func (s *Server) WSHandler(o WSOptions) http.Handler {
 		// NetConn switches the message size limit off, so it is set again here: without
 		// it one client could send a message as large as it likes.
 		c.SetReadLimit(limit)
-		s.handleConn(&wsConn{Conn: nc, remote: strAddr(r.RemoteAddr)})
+		s.handleConn(&wsConn{Conn: nc, remote: strAddr(r.RemoteAddr)}, accepted)
 	})
 }

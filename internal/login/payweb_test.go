@@ -1,8 +1,12 @@
 package login
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +51,7 @@ func TestPayWeb(t *testing.T) {
 	s.Cfg.Gateway.AdminAddr = strings.TrimPrefix(gw.URL, "http://")
 
 	pay := func(q string) (int, string) {
-		return get(t, "POST", ts.URL+"/api.php/pf/sygame/pay_web/?"+q)
+		return testDebit(t, s, ts, acc.ID, role.RID, q)
 	}
 	base := "srv_id=symlf_1&role_id=" + itoa(role.RID) + "&name=webpayer"
 	code, body := pay(base + "&money=30&productId=4")
@@ -66,15 +70,19 @@ func TestPayWeb(t *testing.T) {
 	// refusals are plain messages for the client's toast, and nothing is taken
 	for name, c := range map[string]struct{ q, want string }{
 		"too few":      {base + "&money=128&productId=21", "快乐币不足"},
-		"wrong money":  {base + "&money=6&productId=4", "该商品暂时无法购买"},
-		"unknown":      {base + "&money=30&productId=99999", "该商品暂时无法购买"},
+		"wrong money":  {base + "&money=6&productId=4", "支付授权失效"},
+		"unknown":      {base + "&money=30&productId=99999", "支付授权失效"},
 		"klb product":  {base + "&money=38&productId=30001", "该商品暂时无法购买"},
 		"other name":   {"srv_id=symlf_1&role_id=" + itoa(role.RID) + "&name=someoneelse&money=30&productId=4", "账号与角色不符"},
 		"other server": {"srv_id=symlf_9&role_id=" + itoa(role.RID) + "&name=webpayer&money=30&productId=4", "账号与角色不符"},
 		"no role":      {"srv_id=symlf_1&role_id=99999&name=webpayer&money=30&productId=4", "角色不存在"},
 		"junk":         {"srv_id=symlf_1&role_id=x&money=y&productId=z", "充值参数错误"},
 	} {
-		if code, body := pay(c.q); code != 200 || body != c.want {
+		wantStatus := 200
+		if c.want == "支付授权失效" {
+			wantStatus = 403
+		}
+		if code, body := pay(c.q); code != wantStatus || strings.TrimSpace(body) != c.want {
 			t.Fatalf("%s: %d %q, want %q", name, code, body, c.want)
 		}
 	}
@@ -132,13 +140,13 @@ func TestPayWebRedbag(t *testing.T) {
 	defer gw.Close()
 	s.Cfg.Gateway.AdminAddr = strings.TrimPrefix(gw.URL, "http://")
 	q := "srv_id=symlf_1&role_id=" + itoa(role.RID) + "&name=bagger&money=12&productId=501"
-	if code, body := get(t, "POST", ts.URL+"/api.php/pf/sygame/pay_web/?"+q); code != 200 || body != "你还没有加入公会" {
+	if code, body := testDebit(t, s, ts, acc.ID, role.RID, q); code != 200 || body != "你还没有加入公会" {
 		t.Fatalf("without a guild: %d %q", code, body)
 	}
 	if _, err := s.Store.CreateGuild(store.Guild{SrvID: "symlf_1", Name: "红包联盟", LeaderRID: role.RID}, 1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := get(t, "POST", ts.URL+"/api.php/pf/sygame/pay_web/?"+q); code != 200 || body != "88" {
+	if code, body := testDebit(t, s, ts, acc.ID, role.RID, q); code != 200 || body != "88" {
 		t.Fatalf("with a guild: %d %q", code, body)
 	}
 	if len(pushes) != 1 || !strings.Contains(pushes[0], "redbag=1") {
@@ -147,4 +155,29 @@ func TestPayWebRedbag(t *testing.T) {
 	if a, _ := s.Store.RoleAssets(role.RID); a[3] != 120 || a[10] != 550 || a[41] != 88 {
 		t.Fatalf("assets: %v", a)
 	}
+}
+
+// Obtain an actual single-use authorization for valid catalogue amounts.
+func testDebit(t *testing.T, s *Server, ts *httptest.Server, aid, rid int64, q string) (int, string) {
+	t.Helper()
+	values, _ := url.ParseQuery(q)
+	money, _ := strconv.ParseInt(values.Get("money"), 10, 64)
+	product, _ := strconv.ParseInt(values.Get("productId"), 10, 64)
+	tok, _ := s.Store.IssueToken(aid, 3600)
+	form := url.Values{"rid": {itoa(rid)}, "money": {itoa(money)}, "product": {itoa(product)}}
+	auth := recordAuthenticatedForm(s.Handler(), "POST", "/pay/authorize", form.Encode(), tok)
+	var reply struct{ Ticket string }
+	json.Unmarshal(auth.Body.Bytes(), &reply)
+	if reply.Ticket == "" {
+		reply.Ticket = "invalid"
+	}
+	req, _ := http.NewRequest("POST", ts.URL+"/api.php/pf/sygame/pay_web/?"+q, nil)
+	req.Header.Set("Payment-Ticket", reply.Ticket)
+	res, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(body)
 }

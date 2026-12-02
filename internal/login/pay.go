@@ -220,6 +220,9 @@ func (s *Server) openOrder(w http.ResponseWriter, r *http.Request, rid, cid int6
 		http.Error(w, "role", http.StatusInternalServerError)
 		return
 	}
+	if !s.orderOwner(w, r, role, cid) {
+		return
+	}
 	o, err := game.CreateChargeOrder(s.Store, role, cid, time.Now())
 	switch {
 	case errors.Is(err, game.ErrNoProduct), errors.Is(err, game.ErrNotPayable):
@@ -237,10 +240,14 @@ func (s *Server) openOrder(w http.ResponseWriter, r *http.Request, rid, cid int6
 
 // payRoute handles the paths under /pay/.
 func (s *Server) payRoute(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
 	p := r.URL.Path
 	switch {
 	case strings.HasPrefix(p, "/pay/proof/"):
 		s.payProof(w, r, strings.TrimPrefix(p, "/pay/proof/"))
+	case p == "/pay/authorize":
+		s.authorizePayment(w, r)
 	case p == "/pay/start":
 		s.payStart(w, r)
 	case p == "/pay/klb":

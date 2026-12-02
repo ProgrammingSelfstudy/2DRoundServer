@@ -108,8 +108,8 @@ func TestAccountAuthTransportsAndNoStore(t *testing.T) {
 			t.Fatal("an ignored non-H5 form changed native query login")
 		}
 	}
-	if reply := call("POST", "/index.php/userlogin/yxmmdasba?username=testh5", "", 200); !strings.HasPrefix(reply, `{code=1, msg="`) {
-		t.Fatal("native token issuance changed for a password-backed account")
+	if reply := call("POST", "/index.php/userlogin/yxmmdasba?username=testh5", "", 200); reply != `{code=0, msg="account unavailable"}` {
+		t.Fatal("username authenticated password-backed account")
 	}
 	call("GET", "/index.php/userlogin/yxmmdasba", "", 200)
 	if !strings.Contains(logs.String(), "POST "+loginPath+" from ") ||
@@ -123,6 +123,7 @@ func TestH5TokenRequestValidation(t *testing.T) {
 	st := s.Store
 	handler := s.Handler()
 	const endpoint = "/index.php/userlogin/yxmmdasba"
+	var previous string
 	for _, tc := range []struct {
 		name, method, query, form string
 		status                    int
@@ -140,7 +141,7 @@ func TestH5TokenRequestValidation(t *testing.T) {
 		{"oversize query", "GET", "client=h5&username=badform&padding=" + strings.Repeat("a", 8<<10), "", 413},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := recordFormRequest(handler, tc.method, endpoint+"?"+tc.query, tc.form)
+			w := recordAuthenticatedForm(handler, tc.method, endpoint+"?"+tc.query, tc.form, previous)
 			if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("status %d, cache %q, reply %q", w.Code, w.Header().Get("Cache-Control"), w.Body.String())
 			}
@@ -150,7 +151,8 @@ func TestH5TokenRequestValidation(t *testing.T) {
 			if tc.status != http.StatusOK {
 				return
 			}
-			account, err := st.AccountByToken(loginToken(t, w))
+			previous = loginToken(t, w)
+			account, err := st.AccountByToken(previous)
 			if err != nil || account.Platform != store.PlatformH5 || account.Account != "tokuser" {
 				t.Fatalf("the token resolved to the wrong account: %v", err)
 			}
@@ -184,7 +186,7 @@ func TestH5PasswordEnrollmentRevokesBootstrapTokens(t *testing.T) {
 		go func() {
 			<-start
 			form := url.Values{"username": {guest.Account}, "password": {pass}}
-			results <- recordFormRequest(handler, "POST", loginPath, form.Encode())
+			results <- recordAuthenticatedForm(handler, "POST", loginPath, form.Encode(), bootstrap)
 		}()
 	}
 	close(start)
@@ -217,14 +219,20 @@ func TestH5BootstrapRespectsAutoRegister(t *testing.T) {
 	if _, err := s.Store.AccountByName(store.PlatformH5, "guest01"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("H5 auto-register created an account: %v", err)
 	}
-	// The native username-only route has always provisioned accounts on first use.
-	if a, err := s.Store.AccountByToken(loginToken(t, recordFormRequest(handler, "POST", tokenPath, ""))); err != nil || a.Platform != platform {
-		t.Fatalf("native bootstrap behavior changed: %v", err)
+	if w := recordFormRequest(handler, "POST", tokenPath, ""); w.Body.String() != `{code=0, msg="account unavailable"}` {
+		t.Fatal("unexpected native registration")
 	}
 }
 
 func recordFormRequest(handler http.Handler, method, target, form string) *httptest.ResponseRecorder {
+	return recordAuthenticatedForm(handler, method, target, form, "")
+}
+
+func recordAuthenticatedForm(handler http.Handler, method, target, form, token string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, target, strings.NewReader(form))
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
 	if form != "" {
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -240,4 +248,29 @@ func loginToken(t *testing.T, w *httptest.ResponseRecorder) string {
 		t.Fatalf("expected a login token, got %d %q", w.Code, w.Body.String())
 	}
 	return strings.TrimSuffix(token, `"}`)
+}
+
+func TestLoginAdmissionBoundsHashWorkAndAttempts(t *testing.T) {
+	var a loginAdmission
+	r := httptest.NewRequest("POST", "/", nil)
+	take := func(user string) bool { return a.enter(httptest.NewRecorder(), r, platform, user) }
+	active := 0
+	for active < 10 && take("capacity") {
+		active++
+	}
+	if active < 2 || active > 8 {
+		t.Fatalf("admitted %d concurrent requests", active)
+	}
+	for range active {
+		a.leave()
+	}
+	for i := 0; i < 20; i++ {
+		if !take("single-account") {
+			t.Fatalf("attempt %d rejected", i)
+		}
+		a.leave()
+	}
+	if take("single-account") {
+		t.Fatal("username quota exceeded")
+	}
 }

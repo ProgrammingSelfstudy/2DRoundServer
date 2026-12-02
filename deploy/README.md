@@ -1,17 +1,6 @@
-# 部署到云服务器（先用 IP，没有域名）
+# 公网 HTTPS 部署
 
-一台 Linux 服务器跑全部东西：三个 Go 服务、H5 页面和资源。玩家打开 `http://服务器IP:8767`。
-
-| 端口 | 谁在听 | 对外 | 用途 |
-|---|---|---|---|
-| 8767 | Caddy | 开放 | H5 页面、`/cdn` 资源、`/loginapi` 登录服务 |
-| 8802 | gateway | 开放 | 游戏连接（WebSocket） |
-| 8081 / 8800 / 8801 / 8080 | 三个 Go 服务 | 不开放 | 只在本机；后台用 SSH 隧道访问 |
-
-没有域名就没有证书，所以全程是 `http` / `ws`，**不加密**：登录密码在网络上是明文。只给自己和少数人用；
-管理后台因此不对外，只走 SSH 隧道。
-
-服务器选香港或海外机房更省事。安全组 / 防火墙只放行 22、8767、8802。
+将域名指向服务器后，Caddy 通过 80、443 端口申请证书。玩家通过同一域名访问 H5、登录、支付和游戏 WebSocket。三个 Go 服务监听回环地址，管理后台通过 SSH 隧道访问。防火墙开放 SSH 和 80、443。
 
 ## 1. 本机打包
 
@@ -31,7 +20,7 @@ tar -xzf 2dround-server-linux-amd64.tar.gz -C /opt/2dround
 
 cd /opt/2dround
 cp configs/prod.example.yaml configs/prod.yaml
-sed -i "s/YOUR-SERVER-IP/你的服务器IP/g" configs/prod.yaml
+sed -i "s/play.example.com/你的域名/g" configs/prod.yaml Caddyfile
 sed -i "s/jwt_secret: CHANGE-ME.*/jwt_secret: $(openssl rand -hex 32)/" configs/prod.yaml
 chmod 600 configs/prod.yaml
 chown -R 2dround: /opt/2dround
@@ -67,19 +56,19 @@ ssh -L 8080:127.0.0.1:8080 root@服务器IP      # 保持这个窗口开着
 
 浏览器打开 `http://127.0.0.1:8080`，登录后进「客户端资源」，平台选「网页 H5」：
 
-- 资源 CDN 地址：`http://服务器IP:8767/cdn`
-- 网关 WebSocket 地址：留空（页面会自己连 `ws://服务器IP:8802/ws`）
-- 新建版本 `dev54`，清单地址 `http://服务器IP:8767/cdn/manifest.web.json`，然后发布
+- 资源 CDN 地址：`https://你的域名/cdn`
+- 网关 WebSocket 地址：留空（页面会自己连 `wss://你的域名/ws`）
+- 新建版本 `dev54`，清单地址 `https://你的域名/cdn/manifest.web.json`，然后发布
 
 ## 5. 检查
 
 ```sh
-curl "http://服务器IP:8767/loginapi/client/config?platform=h5&ver=0.1"   # 有 cdn_base 和已发布的 release
-curl -I "http://服务器IP:8767/cdn/manifest.web.json"                     # 200
+curl "https://你的域名/loginapi/client/config?platform=h5&ver=0.1"   # 有 cdn_base 和已发布的 release
+curl -I "https://你的域名/cdn/manifest.web.json"                     # 200
 ```
 
-手机用移动数据打开 `http://服务器IP:8767`，注册登录，进主城。测试的人都有账号后，把 `configs/prod.yaml` 里的
-`auto_register` 改成 `false` 并 `systemctl restart 2dround-loginhttp`，没有账号的人就进不来了。
+手机用移动数据打开 `https://你的域名`，注册登录，进主城。测试的人都有账号后，把 `configs/prod.yaml` 里的
+`auto_register` 改成 `false` 并 `systemctl restart 2dround-loginhttp`，这会关闭首次登录时的自动开户，显式注册接口仍可使用。
 
 ## 新服启用艾斯的五目标技能
 
@@ -105,13 +94,10 @@ tar -xzf /tmp/2dround-server-linux-amd64.tar.gz -C /opt/2dround ./bin && systemc
 
 重启网关会断开在线玩家，页面要重新登录。数据库在 `/opt/2dround/data`，admin 每天自动备份到 `data/backups`。
 
-## 以后有了域名
+## 登录和支付升级
 
-1. 域名解析到服务器，放行 80 / 443。
-2. `Caddyfile` 里把 `:8767` 换成域名，并按文件开头的注释加上 `/ws` 转发；Caddy 会自动申请证书。
-3. `prod.yaml`：`ws_addr` 改回 `127.0.0.1:8802`，`ws_origins` 改成域名，`max_conns_per_ip` 改成 `0`
-   （连接都从 Caddy 进来，按 IP 限制会把所有人算成一个）。
-4. 后台里把 CDN 地址、清单地址换成 `https://域名/cdn...`，网关 WebSocket 地址填 `wss://域名/ws`。
-5. 到这一步页面是 https 了，H5 页面和后台页面就可以搬到 Vercel。
+沿用旧 IP 部署的区服，请先将域名指向服务器，将 Caddyfile 替换为本版域名配置，核对 `public_base`、`ws_addr`、`ws_origins` 以及后台已发布的 CDN 和网关地址。保留现有数据库路径与 JWT 密钥。验证 HTTPS、WSS 后关闭原先对公网开放的 8767、8802 端口。
 
-现成的域名版文件：`deploy/Caddyfile.domain`（页面、资源、登录和 `/ws` 同一个 https 来源，客户端不用配 `ws_url`）和 `configs/prod-domain.example.yaml`（网关只听回环，`max_conns_per_ip` 为 0）。把里面的 `play.example.com` 换成你的域名即可。
+迁移会撤销原生账号及无密码游客的旧登录令牌。升级前请通过可信渠道核验老游客身份并绑定密码，或安排人工恢复。升级后，有密码的原生账号重新登录即可。新建游客应保存首次返回的令牌，在有效期内通过 `Authorization: Bearer <token>` 续期或设置密码。
+
+网页开单可携带玩家登录令牌，或在打开的确认页输入该角色所属账号的密码。游戏内的 10947 指令继续返回付款页链接。快乐币直付客户端先向 `POST /loginapi/pay/authorize` 提交表单 `rid`、`product` 和以元计的 `money`，通过 Authorization 请求头提供玩家令牌。把 JSON 响应的 `ticket` 放在原扣费请求的 `Payment-Ticket` 请求头中。票据有效期为两分钟，每笔成功扣款仅消耗一张。请求中断后先核对余额与订单状态。

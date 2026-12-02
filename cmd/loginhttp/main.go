@@ -23,6 +23,16 @@ func main() {
 		log.Fatal(err)
 	}
 	defer st.Close()
+	go func() {
+		tick := time.NewTicker(15 * time.Minute)
+		defer tick.Stop()
+		for {
+			if err := st.PruneLoginTokens(); err != nil {
+				log.Printf("expired tokens: %v", err)
+			}
+			<-tick.C
+		}
+	}()
 	if err := st.EnsureServer(cfg.DefaultServer()); err != nil {
 		log.Fatal(err)
 	}

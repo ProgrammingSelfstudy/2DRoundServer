@@ -43,8 +43,6 @@ func init() {
 		RegisterChargeHook(pid, func(st *store.Store, role *store.Role, _ ChargeProduct, _ int64) (map[int64]int64, map[int64]int64, error) {
 			kind := redbagCfg[kid]
 			now := chargeClock()
-			redbagMu.Lock()
-			defer redbagMu.Unlock()
 			m, err := redbagMayBeSent(st, role, kind, now)
 			if err != nil {
 				return nil, nil, err
@@ -163,7 +161,7 @@ func (m *MailService) PushRedbagSent(bagID int64) (int, error) {
 			continue
 		}
 		send := func(cmd uint16, msg proto.Message) {
-			if err := sess.Send(cmd, msg); err != nil && m.Log != nil {
+			if err := sess.Queue(cmd, msg); err != nil && m.Log != nil {
 				m.Log.Printf("redbag: push %d to role %d: %v", cmd, r.RID, err)
 			}
 		}

@@ -273,3 +273,41 @@ func TestModuleStateRoundTrip(t *testing.T) {
 		t.Fatalf("global: %v %v %+v", ok, err, got)
 	}
 }
+
+func TestLoginTokenMigration(t *testing.T) {
+	s := open(t)
+	type legacyToken struct {
+		platform, hash, token string
+		revoked               bool
+	}
+	users := []legacyToken{
+		{platform: "symlf", hash: "password", revoked: true},
+		{platform: "symlf", revoked: true},
+		{platform: PlatformH5, revoked: true},
+		{platform: PlatformH5, hash: "password"},
+	}
+	for i := range users {
+		u := &users[i]
+		acc, err := s.CreateAccount(u.platform, strconv.Itoa(i), u.hash, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.token, err = s.IssueToken(acc.ID, 60)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`DROP INDEX login_tokens_expiry; DROP INDEX login_tokens_account;
+		DELETE FROM schema_migrations WHERE name='078_login_tokens.sql'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range users {
+		_, err := s.AccountByToken(u.token)
+		if (u.revoked && !errors.Is(err, ErrNotFound)) || (!u.revoked && err != nil) {
+			t.Errorf("platform %s password set %t: %v", u.platform, u.hash != "", err)
+		}
+	}
+}

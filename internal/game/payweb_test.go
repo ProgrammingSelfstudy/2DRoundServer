@@ -239,3 +239,78 @@ func TestPushRedbagSent(t *testing.T) {
 		t.Fatalf("open: %v", r)
 	}
 }
+
+func TestTicketChargeRollsBackAndRetriesOnce(t *testing.T) {
+	st, role := payWebEnv(t)
+	if err := st.Exchange(role.RID, nil, nil, map[int64]int64{klbLabel: 60}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := st.IssuePaymentTicket(role.AccountID, role.RID, 4, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pay := func() error {
+		_, err := PayWebWithTicket(st, role, 4, 30, time.Now(), ticket)
+		return err
+	}
+
+	// Simulate a product entitlement failing after the order and ledger write.
+	before := chargePaidHooks
+	defer func() { chargePaidHooks = before }()
+	refused := errors.New("entitlement unavailable")
+	chargePaidHooks = append(chargePaidHooks, func(tx *store.Store, _ *store.Role, _ ChargeProduct) error {
+		if err := tx.SaveState(role.RID, "settlement-test", true); err != nil {
+			return err
+		}
+		return refused
+	})
+	if err := pay(); !errors.Is(err, refused) {
+		t.Fatalf("settlement error: %v", err)
+	}
+	chargePaidHooks = before
+	var delivered bool
+	if found, err := st.LoadState(role.RID, "settlement-test", &delivered); err != nil || found {
+		t.Fatalf("entitlement after rollback: %v %v", found, err)
+	}
+	if _, count, err := st.RolePayOrders(role.RID, 10, 0); err != nil || count != 0 {
+		t.Fatalf("orders after rollback: %d %v", count, err)
+	}
+	if assets, err := st.RoleAssets(role.RID); err != nil || assets[klbLabel] != 60 || assets[3] != 0 {
+		t.Fatalf("balance after rollback: %v %v", assets, err)
+	}
+	if err := pay(); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if err := pay(); !errors.Is(err, store.ErrPaymentAuthorization) {
+		t.Fatalf("second redemption: %v", err)
+	}
+	if assets, err := st.RoleAssets(role.RID); err != nil || assets[klbLabel] != 30 || assets[3] != 300 {
+		t.Fatalf("final balance: %v %v", assets, err)
+	}
+	if mails, err := st.MailsForRole(role); err != nil || len(mails) != 1 {
+		t.Fatalf("rebate mails: %v %v", mails, err)
+	}
+}
+
+func TestPendingOrderLimitConcurrent(t *testing.T) {
+	st, role := payWebEnv(t)
+	const requests = 12
+	results := make(chan error, requests)
+	for range requests {
+		go func() {
+			_, err := CreateChargeOrder(st, role, 4, time.Now())
+			results <- err
+		}()
+	}
+	var opened int
+	for range requests {
+		if err := <-results; err == nil {
+			opened++
+		} else if !errors.Is(err, ErrTooManyOpen) {
+			t.Fatal(err)
+		}
+	}
+	if opened != maxOpenOrders {
+		t.Fatalf("opened %d, want %d", opened, maxOpenOrders)
+	}
+}

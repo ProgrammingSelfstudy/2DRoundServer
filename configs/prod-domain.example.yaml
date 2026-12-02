@@ -1,5 +1,5 @@
 # A server behind a domain: Caddy (deploy/Caddyfile.domain) terminates https and forwards /ws to the gateway. Copy to
-# configs/prod.yaml, replace play.example.com and the jwt_secret. deploy/README.md "以后有了域名" has the steps.
+# configs/prod.yaml, replace play.example.com and the jwt_secret. deploy/README.md has the setup steps.
 # Holds a private random jwt_secret: CHANGE-ME-random-at-least-32-characters
 db_path: data/2droundserver.db
 log_dir: data/logs

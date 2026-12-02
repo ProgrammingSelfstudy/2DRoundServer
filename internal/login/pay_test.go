@@ -35,7 +35,8 @@ func TestPayPages(t *testing.T) {
 	klb, _ := game.ChargeProductByID(30001)
 	info := `{"roleId":"` + itoa(role.RID) + `","productId":30001,"price":38,"amount":38}`
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Get(ts.URL + "/pay/start?info=" + url.QueryEscape(info))
+	tok, _ := s.Store.IssueToken(acc.ID, 600)
+	resp, err := checkoutGET(client, ts.URL+"/pay/start?info="+url.QueryEscape(info), tok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func TestPayPages(t *testing.T) {
 	}
 	// the price is the table's, not the call's; a product nobody delivers, a missing role and junk are refused
 	for _, bad := range []string{`{"roleId":"` + itoa(role.RID) + `","productId":101}`, `{"roleId":"999999","productId":4}`, `nonsense`, `{"roleId":"x","productId":4}`} {
-		r2, err := client.Get(ts.URL + "/pay/start?info=" + url.QueryEscape(bad))
+		r2, err := checkoutGET(client, ts.URL+"/pay/start?info="+url.QueryEscape(bad), tok)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,7 +127,10 @@ func TestManualPayStartUsesCatalogPrice(t *testing.T) {
 	}
 	request := func(path string) *httptest.ResponseRecorder {
 		out := httptest.NewRecorder()
-		s.Handler().ServeHTTP(out, httptest.NewRequest(http.MethodGet, path, nil))
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		tok, _ := s.Store.IssueToken(acc.ID, 600)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		s.Handler().ServeHTTP(out, req)
 		return out
 	}
 	for _, product := range []struct {
@@ -180,7 +184,8 @@ func TestPayKlbPage(t *testing.T) {
 
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	call := func(query string) (int, string) {
-		resp, err := client.Get(ts.URL + "/pay/klb?" + query)
+		tok, _ := s.Store.IssueToken(acc.ID, 600)
+		resp, err := checkoutGET(client, ts.URL+"/pay/klb?"+query, tok)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,5 +208,80 @@ func TestPayKlbPage(t *testing.T) {
 		if code, _ := call(bad); code < 400 {
 			t.Fatalf("%q: %d", bad, code)
 		}
+	}
+}
+
+func checkoutGET(c *http.Client, u, token string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	return c.Do(req)
+}
+
+func TestCheckoutRequiresRoleOwnerBeforeOpeningOrder(t *testing.T) {
+	s := newTestLogin(t)
+	if err := s.Store.EnsureServer(s.Cfg.DefaultServer()); err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	login := func(name string) string {
+		return loginToken(t, recordFormRequest(h, "POST", "/userlogin/userLogins2?username="+name+"&password=testpass", ""))
+	}
+	owner, other := login("buyer001"), login("buyer002")
+	acc, err := s.Store.AccountByToken(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, err := s.Store.CreateRole(acc.ID, "symlf_1", "买家", 1, 1, 10401)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/pay/klb?Money=38&rid=" + itoa(role.RID)
+	page := recordFormRequest(h, "GET", path, "")
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "¥38 ·") {
+		t.Fatalf("confirmation: %d %s", page.Code, page.Body.String())
+	}
+	if w := recordAuthenticatedForm(h, "GET", path, "", other); w.Code != 403 {
+		t.Fatalf("other account: %d", w.Code)
+	}
+	if w := recordFormRequest(h, "POST", path, "account=buyer001&password=incorrect"); w.Code != 403 {
+		t.Fatalf("wrong password: %d", w.Code)
+	}
+	if n, err := s.Store.PendingPayOrders(role.RID); err != nil || n != 0 {
+		t.Fatalf("unconfirmed orders: %d %v", n, err)
+	}
+	if w := recordFormRequest(h, "POST", path, "account=buyer001&password=testpass"); w.Code != 302 || !strings.HasPrefix(w.Header().Get("Location"), "/pay/order/P") {
+		t.Fatalf("confirmed checkout: %d %s", w.Code, w.Body.String())
+	}
+	if n, err := s.Store.PendingPayOrders(role.RID); err != nil || n != 1 {
+		t.Fatalf("confirmed orders: %d %v", n, err)
+	}
+	auth := "rid=" + itoa(role.RID) + "&product=4&money=30"
+	if w := recordFormRequest(h, "POST", "/pay/authorize", auth); w.Code != 401 {
+		t.Fatalf("anonymous authorization: %d", w.Code)
+	}
+	if w := recordAuthenticatedForm(h, "POST", "/pay/authorize", auth, other); w.Code != 403 {
+		t.Fatalf("other role authorization: %d", w.Code)
+	}
+	path = "/api.php/pf/sygame/pay_web/?srv_id=symlf_1&role_id=" + itoa(role.RID) + "&name=buyer001&money=30&productId=4"
+	if w := recordFormRequest(h, "POST", path, ""); w.Code != 401 {
+		t.Fatalf("missing ticket: %d", w.Code)
+	}
+	ticket, err := s.Store.IssuePaymentTicket(acc.ID, role.RID, 4, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Cfg.Gateway.AdminAddr = ""
+	req := httptest.NewRequest("POST", path, nil)
+	req.Header.Set("Payment-Ticket", ticket)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if !strings.Contains(w.Body.String(), "请在游戏内充值") {
+		t.Fatalf("gateway unavailable: %s", w.Body.String())
+	}
+	if err := s.Store.CheckPaymentTicket(ticket, role.RID, 4, 30); err != nil {
+		t.Fatalf("gateway unavailable consumed payment ticket: %v", err)
 	}
 }

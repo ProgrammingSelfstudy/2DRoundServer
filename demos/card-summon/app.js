@@ -47,7 +47,7 @@
   // reflections), even when the local preview server has been stopped.
   const assetSources = new Map(Object.entries(window.__SUMMON_ASSETS__ || {}));
   const asset = path => assetSources.get(path) || path;
-  const cardImage = () => asset('assets/zoro-card-art.png');
+  const cardImage = () => asset('assets/cards/zoro-card-art.png');
 
   // Opt-in local QA: publish frame intervals to the DOM without console spam.
   // Disabled in normal use; measurements exclude time spent in a hidden tab.
@@ -132,7 +132,7 @@
       for (const faceName of ['back', 'front']) {
         const face = document.createElement('div'); face.className = `fleet-card-face card-${faceName}-face`;
         const image = document.createElement('img'); image.alt = '';
-        image.src = faceName === 'back' ? asset('assets/zoro-card-back.svg') : cardImage(CARDS[index]);
+        image.src = faceName === 'back' ? asset('assets/cards/zoro-card-back.svg') : cardImage(CARDS[index]);
         if (faceName === 'front') fleetImages.push(image);
         face.append(image); card.append(face);
       }
@@ -142,7 +142,7 @@
       const reflection = document.createElement('div'); reflection.className = 'pack-reflection';
       for (const side of ['front', 'back']) {
         const face = document.createElement('div'); face.className = `reflection-face reflection-${side}`;
-        const mirror = document.createElement('img'); mirror.alt = ''; mirror.src = asset(`assets/zoro-pack-${side}-hd.svg`);
+        const mirror = document.createElement('img'); mirror.alt = ''; mirror.src = asset(`assets/packs/zoro-pack-${side}-hd.svg`);
         face.append(mirror); reflection.append(face);
       }
       model.append(number); sleeve.append(model); pose.append(shadow, card, sleeve, reflection);
@@ -528,7 +528,7 @@
   async function preload() {
     setPhase('loading');
     el.drawLabel.textContent = '准备卡面中…';
-    const sources = ['assets/zoro-pack-front-hd.svg', 'assets/zoro-pack-back-hd.svg', 'assets/zoro-card-back.svg', 'assets/zoro-card-art.png'];
+    const sources = ['assets/packs/zoro-pack-front-hd.svg', 'assets/packs/zoro-pack-back-hd.svg', 'assets/cards/zoro-card-back.svg', 'assets/cards/zoro-card-art.png'];
     const prepared = new Map();
     const objectUrls = [];
     try {

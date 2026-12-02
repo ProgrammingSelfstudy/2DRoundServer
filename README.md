@@ -19,6 +19,15 @@ server code.
 - `tools/` scripts that patch the restored client to talk to a local machine
 - `testdata/captures/` device captures used as replay tests, each with `NOTES.md`
 
+## 素材目录
+
+| 用途 | 素材位置 |
+| --- | --- |
+| 管理后台 | [后台素材](web/admin/src/assets/)下的 `brand/` 存标识，`states/` 存错误与空状态插图，`iconfont/` 存界面图标字体，`skill-catalog/` 存英雄和技能缩略图集。 |
+| 抽卡 Demo | [抽卡素材](demos/card-summon/assets/)下的 `cards/` 存卡面和卡背，`packs/` 存展示用的卡包正背面，`source/` 存制图底稿，`references/` 存参考截图和旧版对照，`prompts/` 存生成提示词。 |
+
+后台发布资源由 `make admin-ui-embed` 写入 `internal/admin/ui/`。抽卡 Demo 的离线页面在 `demos/card-summon/` 运行 `npm run build` 后生成。
+
 ## Run
 ```sh
 go test -race ./...

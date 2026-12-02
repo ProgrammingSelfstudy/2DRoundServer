@@ -1,10 +1,8 @@
 import { fileURLToPath, URL } from "node:url";
-import { resolve } from "node:path";
 import vue from "@vitejs/plugin-vue";
 import vueJsx from "@vitejs/plugin-vue-jsx";
 import vueSetupExtend from "unplugin-vue-setup-extend-plus/vite";
 import { defineConfig, loadEnv } from "vite";
-import { createSvgIconsPlugin } from "vite-plugin-svg-icons";
 
 export default defineConfig(({ mode }) => {
   // ADMIN_API_TARGET is server-side only; no backend secrets belong in VITE_*.
@@ -19,10 +17,7 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) }
     },
-    plugins: [
-      vue(), vueJsx(), vueSetupExtend({}),
-      createSvgIconsPlugin({ iconDirs: [resolve(process.cwd(), "src/assets/icons")], symbolId: "icon-[dir]-[name]" })
-    ],
+    plugins: [vue(), vueJsx(), vueSetupExtend({})],
     css: { preprocessorOptions: { scss: { additionalData: '@use "@/styles/var";' } } },
     server: {
       host: "127.0.0.1", port: 15173, strictPort: true, open: false,

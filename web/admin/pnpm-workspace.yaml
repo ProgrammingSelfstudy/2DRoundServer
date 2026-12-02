@@ -6,8 +6,3 @@ onlyBuiltDependencies:
   - '@parcel/watcher'
   - esbuild
   - vue-demi
-# Upstream svg plugin imports fast-glob without declaring it.
-packageExtensions:
-  'vite-plugin-svg-icons@2.0.1':
-    dependencies:
-      fast-glob: 3.3.3

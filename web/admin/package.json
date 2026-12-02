@@ -56,7 +56,6 @@
     "typescript": "^5.8.3",
     "unplugin-vue-setup-extend-plus": "^1.0.1",
     "vite": "^6.3.2",
-    "vite-plugin-svg-icons": "^2.0.1",
     "vue-tsc": "^2.2.8",
     "@types/node": "22.15.3"
   },

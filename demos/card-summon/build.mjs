@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url';
 // Keep this list explicit: the app also selects pack faces with a template string.
 const root = dirname(fileURLToPath(import.meta.url));
 const assetTypes = {
-  'assets/zoro-pack-front-hd.svg': 'image/svg+xml',
-  'assets/zoro-pack-back-hd.svg': 'image/svg+xml',
-  'assets/zoro-card-back.svg': 'image/svg+xml',
-  'assets/zoro-card-art.png': 'image/png',
+  'assets/packs/zoro-pack-front-hd.svg': 'image/svg+xml',
+  'assets/packs/zoro-pack-back-hd.svg': 'image/svg+xml',
+  'assets/cards/zoro-card-back.svg': 'image/svg+xml',
+  'assets/cards/zoro-card-art.png': 'image/png',
 };
 
 function localFile(name) {

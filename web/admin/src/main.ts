@@ -2,16 +2,12 @@ import { createApp } from "vue";
 
 // iconfont css
 import "@/assets/iconfont/iconfont.scss";
-// font css
-import "@/assets/fonts/font.scss";
 // element css
 import "element-plus/dist/index.css";
 // element dark css
 import "element-plus/theme-chalk/dark/css-vars.css";
 // custom styles
 import "@/styles/index.scss";
-// svg icons
-import "virtual:svg-icons-register";
 
 // element icons
 import * as Icons from "@element-plus/icons-vue";

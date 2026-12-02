@@ -14,9 +14,9 @@
 *.png
 
 # Source artwork required to build and run the standalone summon demo.
-!/demos/card-summon/assets/zoro-card-art.png
-!/demos/card-summon/assets/zoro-pack-art-hd.png
-!/demos/card-summon/assets/zoro-reference.png
+!/demos/card-summon/assets/cards/zoro-card-art.png
+!/demos/card-summon/assets/source/zoro-pack-art-hd.png
+!/demos/card-summon/assets/references/zoro-reference.png
 
 # build output / editor files
 *.exe

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 // Preserve the original screenshot crops. The HD textures combine a newly
 // generated illustration with native SVG typography, not enlarged screenshot text.
 const root = dirname(fileURLToPath(import.meta.url));
-const art = await readFile(resolve(root, 'assets/zoro-pack-art-hd.png'));
+const art = await readFile(resolve(root, 'assets/source/zoro-pack-art-hd.png'));
 const image = `data:image/png;base64,${art.toString('base64')}`;
 const shape = 'M0 0H1024V86L992 168V1562L1024 1650V1750H0V1650L32 1562V168L0 86Z';
 const common = `<defs>
@@ -52,7 +52,7 @@ ${seals}${header}
 <g fill="#3c294a" font-family="Arial,sans-serif" font-size="25"><text x="391" y="1388">ONE PIECE CARD GAME</text><text x="391" y="1436">RORONOA ZORO</text><text x="391" y="1484">COLLECTIBLE PACK · 10</text><text x="391" y="1542" font-size="20">LOCAL ANIMATION DEMONSTRATION</text></g>
 </g></svg>`;
 await Promise.all([
- writeFile(resolve(root, 'assets/zoro-pack-front-hd.svg'), front),
- writeFile(resolve(root, 'assets/zoro-pack-back-hd.svg'), back),
+ writeFile(resolve(root, 'assets/packs/zoro-pack-front-hd.svg'), front),
+ writeFile(resolve(root, 'assets/packs/zoro-pack-back-hd.svg'), back),
 ]);
 console.log('Built HD pack textures: 1024×1750, vector typography and shared illustration.');

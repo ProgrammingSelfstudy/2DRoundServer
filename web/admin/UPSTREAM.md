@@ -13,7 +13,7 @@
 
 第二阶段已接 Go 登录、身份复核及三档权限；路由和菜单按权限声明本地维护，已迁移概览（含广播）、区服与角色管理。第三阶段增加真实邮件、充值和活动管理；第四阶段补齐账号、工单、兑换码、举报、公会、公告、审计、备份、管理员及我的账号，旧导航 16 页全部迁移；提取共享附件/角色搜索/数字输入及提交锁，保留活动 spec 扩展。原上游 HTTP 包装（x-access-token、code/msg/data）、登录/菜单/按钮接口已移除，避免被误当成本项目 API 使用。现有客户端已按 Go HTTP 状态码、error、Bearer 和 sessionStorage 接入；未改 Go 鉴权契约。
 
-构建配置改为本机 Vite `/api` 代理，保留路径前缀，不允许配置远程代理目标。生产请求固定同源 `/api`，不含远程 Mock 地址。锁文件从上游 pnpm v9 格式锁文件裁剪生成，保留仍使用依赖的锁定版本，新增 Node 类型依赖，并用 packageExtensions 补全 SVG 插件漏声明的 fast-glob。Node 和包管理器约束收紧到已验证版本。
+构建配置改为本机 Vite `/api` 代理，保留路径前缀，不允许配置远程代理目标。生产请求固定同源 `/api`，不含远程 Mock 地址。锁文件从上游 pnpm v9 格式锁文件裁剪生成，保留仍使用依赖的锁定版本，新增 Node 类型依赖。Node 和包管理器约束收紧到已验证版本。
 
 未引入 `.husky`、commitlint、lint-staged、commit/release/prepare 脚本；安装不会设置整个 Go 仓库的 Git 钩子，也没有自动 add/commit/push 行为。
 

@@ -44,21 +44,20 @@ npm run dev
 - `reference-theme.css`：与参考图相近的蓝紫到白竖屏舞台。
 - `mobile.css`：手机视口布局、安全区、触控尺寸和小屏卡片/结果列表覆盖样式。
 - `game-frame.css`：手机游戏外框、标题横幅与底部操作面板。
-- `assets/zoro-reference.png`：用户提供的截图，原文件保持不变。
-- `assets/zoro-pack-art-hd.png`：参照原包面构图重绘的高清底图，实际 961×1637，原截图有效包面约 310×530；不含文字或鼠标光标。内置 ImageGen 完整提示词见 `assets/zoro-pack-hd-prompt.txt`。
-- `assets/zoro-pack-front-hd.svg`：1024×1750 画布，内嵌高清底图，叠加原生 SVG 包装标题、小标和压纹边。文字不再随截图模糊。
-- `assets/zoro-pack-back-hd.svg`：同尺寸的紫色矢量包装背面，标有 DEMO。
+- `assets/references/zoro-reference.png`：用户提供的截图，原文件保持不变。
+- `assets/source/zoro-pack-art-hd.png`：参照原包面构图重绘的高清底图，实际 961×1637，原截图有效包面约 310×530；不含文字或鼠标光标。内置 ImageGen 完整提示词见 `assets/prompts/zoro-pack-hd-prompt.txt`。
+- `assets/packs/zoro-pack-front-hd.svg`：1024×1750 画布，内嵌高清底图，叠加原生 SVG 包装标题、小标和压纹边。文字不再随截图模糊。
+- `assets/packs/zoro-pack-back-hd.svg`：同尺寸的紫色矢量包装背面，标有 DEMO。
 - `build-pack-textures.mjs`：生成上述高清正背面；`npm run build` 先更新包面，再生成自包含 `standalone.html`。
-- `assets/zoro-pack-front.svg`、`assets/zoro-pack-back.svg`：旧截图/视频裁切素材，保留用于对照，当前演示不再引用。
-- `assets/zoro-card-art.png`：新生成索隆插画，1024×1536；内置 ImageGen 的完整提示词见 `assets/zoro-art-prompt.txt`。
-- `assets/zoro-card-back.svg`：紫色三刀流主题卡背。
-- 早期航海主题资产保留在 assets 中，但当前场景不再引用。
+- `assets/references/zoro-pack-front.svg`、`assets/references/zoro-pack-back.svg`：旧截图/视频裁切素材，保留用于对照，当前演示不再引用。
+- `assets/cards/zoro-card-art.png`：新生成索隆插画，1024×1536；内置 ImageGen 的完整提示词见 `assets/prompts/zoro-art-prompt.txt`。
+- `assets/cards/zoro-card-back.svg`：紫色三刀流主题卡背。
 
 十个包拥有真实 CSS 3D 前后深度和独立正背面；关闭矩形侧片与额外竖向描边，避免出现脱离包身的亮线。封口使用预设分片动画，并非实时布料模拟。当前包面是高清重绘与矢量排版，非原厂高清印刷素材；环形比例、背景和倒影按参考重建，不宣称恢复了原动画工程。十个包、封条、撕片与倒影共用一套预解码纹理，保留上一版的动画优化。
 
 ## 替换素材和接服务端
 
-1. 包面底图替换 `zoro-pack-art-hd.png`，排版修改 `build-pack-textures.mjs`，然后运行 `npm run build`。卡面替换 `zoro-card-art.png`。保持包装约 230:393、卡面约 2:3 的比例；如改资源路径，同步 HTML、`app.js` 和 `build.mjs`。
+1. 包面底图替换 `assets/source/zoro-pack-art-hd.png`，排版修改 `build-pack-textures.mjs`，然后运行 `npm run build`。卡面替换 `assets/cards/zoro-card-art.png`。保持包装约 230:393、卡面约 2:3 的比例；如改资源路径，同步 HTML、`app.js` 和 `build.mjs`。
 2. 在 `app.js` 的 `CARDS` 中配置名称、品质、卡面 ID；`cardImage()` 当前统一指向索隆插画，可改为按 ID 映射。
 3. 保留「结果先确定，动画只展示」的边界。将 `createDemoResult` 替换为真实结果适配层，服务器确认后再调用 `start(resultList)`。不要在每张卡片的动画回调里发起抽取。
 4. 现有服务端 `23201.partner_bids` 的 `partner_bid / init_star` 可映射卡面；还需实现浏览器登录、二进制协议编解码、资源映射和错误/断线恢复。

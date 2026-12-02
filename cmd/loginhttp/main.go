@@ -4,6 +4,7 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"time"
 
 	"2droundserver/internal/config"
 	"2droundserver/internal/login"
@@ -32,5 +33,10 @@ func main() {
 	defer closeLog()
 	s := &login.Server{Store: st, Cfg: cfg, Log: log.New(logOut, "", log.LstdFlags|log.Lmicroseconds)}
 	s.Log.Printf("login http listening on %s", cfg.LoginHTTP.Addr)
-	log.Fatal(http.ListenAndServe(cfg.LoginHTTP.Addr, s.Handler()))
+	srv := &http.Server{
+		Addr: cfg.LoginHTTP.Addr, Handler: s.Handler(), MaxHeaderBytes: 64 << 10,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
+		WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second,
+	}
+	log.Fatal(srv.ListenAndServe())
 }

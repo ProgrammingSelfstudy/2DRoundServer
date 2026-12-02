@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -226,13 +227,34 @@ func registerGame(gw *gateway.Server, st *store.Store, cfg *config.Config) func(
 	return func() {
 		if cfg.Gateway.AdminAddr != "" { // loopback control endpoint: live mail push
 			go func() {
-				logger.Printf("control endpoint on %s: %v", cfg.Gateway.AdminAddr, http.ListenAndServe(cfg.Gateway.AdminAddr, mail.AdminHandler()))
+				logger.Printf("control endpoint on %s: %v", cfg.Gateway.AdminAddr, serveControl(cfg.Gateway.AdminAddr, mail.AdminHandler()))
 			}()
 		}
 		go game.WatchActivities(st, gw.Hub, 15*time.Second, time.Now, make(chan struct{}))
 		go champion.Run(make(chan struct{}))
 		go crossChampion.Run(make(chan struct{}))
 	}
+}
+
+// The control API is exclusively for local service-to-service requests.
+func serveControl(addr string, handler http.Handler) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || !(host == "localhost" || net.ParseIP(host).IsLoopback()) {
+		return fmt.Errorf("gateway.admin_addr must be a loopback address")
+	}
+	guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+		}
+		if !(host == "localhost" || net.ParseIP(host).IsLoopback()) || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			http.Error(w, "local service requests only", http.StatusForbidden)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+	srv := &http.Server{Addr: addr, Handler: guard, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	return srv.ListenAndServe()
 }
 
 // reportConfig logs the settings that contradict each other (see config.Check).

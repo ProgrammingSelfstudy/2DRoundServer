@@ -1172,7 +1172,16 @@ func playFightOpts(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRo
 				r.plays = appendBookPlays(r.plays, f.bookPlays(f.book.runtime.After(u.bookIndex)))
 			}
 		}
+		for i := range f.units {
+			u := &f.units[i]
+			if sid := familySkill(u, lifeSurgeryGroup); sid != 0 {
+				if p := f.lifeSurgery(u, sid, len(r.plays)+2); p != nil {
+					r.plays = append(r.plays, p)
+				}
+			}
+		}
 		if f.book != nil {
+			f.syncBook()
 			r.plays = appendBookPlays(r.plays, f.bookPlays(f.book.runtime.EndRound()))
 		}
 		rounds = append(rounds, r)

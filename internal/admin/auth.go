@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -25,64 +26,106 @@ const (
 
 var reAdminName = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,32}$`)
 
-// loginLimiter locks a (username, IP) pair after repeated failures.
+// The two queues are ordered by expiry. An incomplete attempt can be evicted
+// under pressure without unlocking an account which is serving its lockout.
+const maxLoginAttempts = 10000
+
 type loginLimiter struct {
-	mu  sync.Mutex
-	now func() time.Time
-	m   map[string]*attempt
+	mu              sync.Mutex
+	now             func() time.Time
+	entries         map[[32]byte]*list.Element
+	pending, locked list.List
 }
 
 type attempt struct {
-	fails int
-	until time.Time
+	key     [32]byte
+	fails   int
+	expires time.Time
 }
 
 func newLoginLimiter(now func() time.Time) *loginLimiter {
-	return &loginLimiter{now: now, m: map[string]*attempt{}}
+	return &loginLimiter{now: now, entries: make(map[[32]byte]*list.Element)}
 }
 
-func (l *loginLimiter) key(user, ip string) string { return strings.ToLower(user) + "|" + ip }
+func attemptKey(user, ip string) [32]byte {
+	return sha256.Sum256([]byte(strings.ToLower(user) + "|" + ip))
+}
 
-// blocked reports whether the pair is locked, and for how long.
+func (l *loginLimiter) remove(q *list.List, el *list.Element) {
+	delete(l.entries, el.Value.(*attempt).key)
+	q.Remove(el)
+}
+
+func (l *loginLimiter) expire(now time.Time) {
+	for _, q := range []*list.List{&l.pending, &l.locked} {
+		for el := q.Front(); el != nil; el = q.Front() {
+			if el.Value.(*attempt).expires.After(now) {
+				break
+			}
+			l.remove(q, el)
+		}
+	}
+}
+
 func (l *loginLimiter) blocked(user, ip string) (bool, time.Duration) {
+	key := attemptKey(user, ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	a := l.m[l.key(user, ip)]
-	if a == nil || !l.now().Before(a.until) {
-		return false, 0
+	now := l.now()
+	l.expire(now)
+	if el := l.entries[key]; el != nil {
+		a := el.Value.(*attempt)
+		if a.fails >= maxFailures {
+			return true, a.expires.Sub(now)
+		}
+	} else if l.locked.Len() == maxLoginAttempts {
+		return true, l.locked.Front().Value.(*attempt).expires.Sub(now)
 	}
-	return true, a.until.Sub(l.now())
+	return false, 0
 }
 
 func (l *loginLimiter) fail(user, ip string) {
+	key := attemptKey(user, ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.m) > 10000 { // forget stale entries so an attacker cannot grow the map without bound
-		for k, a := range l.m {
-			if !l.now().Before(a.until) && a.fails < maxFailures {
-				delete(l.m, k)
+	now := l.now()
+	l.expire(now)
+	el := l.entries[key]
+	if el == nil {
+		if len(l.entries) == maxLoginAttempts {
+			if l.pending.Len() == 0 {
+				return
 			}
+			l.remove(&l.pending, l.pending.Front())
 		}
+		el = l.pending.PushBack(&attempt{key: key})
+		l.entries[key] = el
 	}
-	k := l.key(user, ip)
-	a := l.m[k]
-	if a == nil {
-		a = &attempt{}
-		l.m[k] = a
-	}
-	if !a.until.IsZero() && !l.now().Before(a.until) { // a lock that has run out starts over
-		a.fails, a.until = 0, time.Time{}
+	a := el.Value.(*attempt)
+	if a.fails >= maxFailures {
+		return
 	}
 	a.fails++
-	if a.fails >= maxFailures {
-		a.until = l.now().Add(lockout)
+	a.expires = now.Add(lockout)
+	if a.fails == maxFailures {
+		l.pending.Remove(el)
+		l.entries[key] = l.locked.PushBack(a)
+	} else {
+		l.pending.MoveToBack(el)
 	}
 }
 
 func (l *loginLimiter) reset(user, ip string) {
+	key := attemptKey(user, ip)
 	l.mu.Lock()
-	delete(l.m, l.key(user, ip))
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	if el := l.entries[key]; el != nil {
+		if el.Value.(*attempt).fails >= maxFailures {
+			l.remove(&l.locked, el)
+		} else {
+			l.remove(&l.pending, el)
+		}
+	}
 }
 
 // dummyHash is compared against when the username is unknown, so that response

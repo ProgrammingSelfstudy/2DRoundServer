@@ -99,6 +99,7 @@ type PreviewTarget struct {
 	Healing    int64  `json:"healing"`
 	DamageHits int    `json:"damageHits"`
 	HPCost     int64  `json:"hpCost,omitempty"`
+	Exchanged  bool   `json:"exchanged,omitempty"`
 	Misses     int    `json:"misses"`
 	Selected   bool   `json:"selected"`
 }
@@ -122,6 +123,11 @@ func previewStatistics(objects, plays []proto.Message, selected []int64) Preview
 				continue
 			}
 			next := max(int64(0), effect.Int("hp"))
+			if effect.Int("hp_exchange") != 0 {
+				row.Exchanged = true
+				row.After = next
+				continue
+			}
 			if effect.Int("hp_cap") != 0 {
 				row.After = next
 				continue
@@ -173,7 +179,7 @@ func (s *PreviewStatistics) castHits(objects, plays []proto.Message, actor, sid 
 		}
 		for _, e := range p.Arr("effect_play") {
 			pos := e.Int("target")
-			if enemies[pos] && e.Int("is_hit") != 0 && e.Int("hp_cost") == 0 && (e.Int("actor") == 0 || e.Int("actor") == actor) && (e.Int("skill_bid_of_effect") == 0 || e.Int("skill_bid_of_effect") == p.Int("skill_bid")) && !slices.Contains(s.HitPositions, pos) {
+			if enemies[pos] && e.Int("is_hit") != 0 && e.Int("hp_cost") == 0 && e.Int("hp_exchange") == 0 && (e.Int("actor") == 0 || e.Int("actor") == actor) && (e.Int("skill_bid_of_effect") == 0 || e.Int("skill_bid_of_effect") == p.Int("skill_bid")) && !slices.Contains(s.HitPositions, pos) {
 				s.HitPositions = append(s.HitPositions, pos)
 			}
 		}

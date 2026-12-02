@@ -367,10 +367,9 @@ func (c passiveCast) roundEnd() {
 				c.purge(t, true, 1)
 			}
 		}
-	case 54540:
-		for _, t := range c.targets(true, "low", 1, nil) {
-			c.heal(t, t.maxHP*c.pct(0)/100, false)
-			c.status(t, "抗菌武装", 2)
+	case lifeSurgeryGroup:
+		if p := c.f.lifeSurgery(u, c.id, len(c.plays)+1); p != nil {
+			c.plays = append(c.plays, p)
 		}
 	case 76540:
 		for _, t := range c.side(true) {

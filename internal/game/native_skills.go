@@ -1,6 +1,7 @@
 package game
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"reflect"
@@ -12,6 +13,42 @@ import (
 )
 
 func purgatorySlash(id int64) bool { return id >= 541101 && id <= 541104 }
+
+const lifeSurgeryGroup = 54540
+
+// Lock both rankings before any HP changes. alive orders ties by formation slot.
+func (f *fightSim) lifeSurgery(caster *fightUnit, sid int64, order int) proto.Message {
+	if caster.hp <= 0 {
+		return nil
+	}
+	allies, enemies := f.alive(caster.ours), f.alive(!caster.ours)
+	pairs := min(skillTable[sid].N, len(allies), len(enemies))
+	if pairs == 0 {
+		return nil
+	}
+	slices.SortStableFunc(allies, func(a, b *fightUnit) int { return cmp.Compare(a.hp, b.hp) })
+	slices.SortStableFunc(enemies, func(a, b *fightUnit) int { return cmp.Compare(b.hp, a.hp) })
+
+	effects := make([]proto.Message, 0, 2*pairs)
+	setHP := func(t *fightUnit, incoming int64) {
+		t.hp = min(incoming, t.maxHP)
+		// The wire carries absolute HP as uint64 but a hit delta as int32.
+		// Send an HP assignment so even a high-HP boss exchanges exactly.
+		e := speedEffect(caster, t, sid, nil)
+		e["order"], e["hp_exchange"] = len(effects)+1, 1
+		effects = append(effects, e)
+	}
+	for i := range pairs {
+		ally, enemy := allies[i], enemies[i]
+		allyHP, enemyHP := ally.hp, enemy.hp
+		setHP(ally, enemyHP)
+		setHP(enemy, allyHP)
+		if f.preview != nil {
+			f.preview.log(sid, "end", ally, "%d号位 %d → %d，与%d号位 %d → %d 互换生命", ally.pos, allyHP, ally.hp, enemy.pos, enemyHP, enemy.hp)
+		}
+	}
+	return proto.Message{"order": order, "actor": caster.pos, "target": allies[0].pos, "skill_bid": sid, "effect_play": effects}
+}
 
 func nativeDefaults(id int64, r skillRule) *skillbook.NativeTuning {
 	// Oden's damage is based on HP actually spent rather than attack.
@@ -192,6 +229,9 @@ func NativePresentation(lib *skillbook.Library) map[int64]skillbook.SkillPresent
 		add(id, nativeDescription(id, n))
 	}
 	for id := int64(541101); id <= 541104; id++ {
+		add(id, skillTable[id].Description)
+	}
+	for id := int64(545401); id <= 545404; id++ {
 		add(id, skillTable[id].Description)
 	}
 	return out

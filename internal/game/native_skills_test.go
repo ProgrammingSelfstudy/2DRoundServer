@@ -9,6 +9,94 @@ import (
 	"2droundserver/internal/skillbook"
 )
 
+func TestLifeSurgeryRanksAndPairing(t *testing.T) {
+	lib, _ := skillbook.Default()
+	display := NativePresentation(lib)
+	for sid := int64(545401); sid <= 545404; sid++ {
+		f := fightSim{units: []fightUnit{
+			{pos: 4, ours: true, hp: 70, maxHP: 1000}, {pos: 2, ours: true, hp: 70, maxHP: 90},
+			{pos: 1, ours: true, hp: 100, maxHP: 5000}, {pos: 3, ours: true, hp: 0, maxHP: 9999},
+			{pos: 13, hp: 600, maxHP: 2000}, {pos: 12, hp: 600, maxHP: 1000},
+			{pos: 10, hp: 300, maxHP: 300}, {pos: 11, hp: 0, maxHP: 9999},
+		}}
+		p := f.lifeSurgery(&f.units[0], sid, 6)
+		if p.Int("order") != 6 || p.Int("actor") != 4 || p.Int("target") != 2 || len(p.Arr("effect_play")) != 4 {
+			t.Fatalf("%d invalid swap action %+v", sid, p)
+		}
+		for i, want := range [][2]int64{{2, 90}, {12, 70}, {4, 600}, {13, 70}} {
+			e := p.Arr("effect_play")[i]
+			if e.Int("order") != int64(i+1) || e.Int("target") != want[0] || e.Int("hp") != want[1] ||
+				e.Int("skill_bid_of_effect") != sid || e.Int("hp_changed") != 0 || e.Int("hp_exchange") != 1 || len(e.Arr("buff_list")) != 0 {
+				t.Fatalf("rank %d exchange %d: %+v", sid, i, e)
+			}
+		}
+		rule := skillTable[sid]
+		if len(rule.Buffs) != 0 || rule.Description == "" || display[sid].Description != rule.Description ||
+			f.units[2].hp != 100 || f.units[3].hp != 0 || f.units[6].hp != 300 {
+			t.Fatalf("rank %d affected an unselected unit or retained the old rule", sid)
+		}
+	}
+}
+
+func TestLifeSurgeryAtRoundEndAgainstBoss(t *testing.T) {
+	// Disable ordinary actions for one round so both directions of the swap can
+	// be asserted independently of damage. Boss HP exceeds the signed hit field.
+	law := fightUnit{pos: 1, ours: true, hp: 250, maxHP: 900, skills: []int64{545001, 545401}}
+	boss, _ := monsterOf(monsterDef{Lev: 50}, 0)
+	boss.hp, boss.maxHP = 3_000_000_000, 3_000_000_000
+	for _, u := range []*fightUnit{&law, &boss} {
+		u.buffs = []*activeBuff{{kind: "stun", remain: 2}}
+	}
+	r, _, sim := playFightOpts([]fightUnit{law}, []fightUnit{boss}, rand.New(rand.NewSource(8)), 1, true)
+	plays := r[0].plays
+	if len(plays) != 1 || plays[0].Int("skill_bid") != 545401 || len(plays[0].Arr("effect_play")) != 2 ||
+		sim.units[0].hp != 900 || sim.units[1].hp != 250 || sim.units[0].damage != 0 || sim.units[0].healing != 0 || sim.units[1].taken != 0 {
+		t.Fatalf("boss swap %+v, HP %d/%d", plays, sim.units[0].hp, sim.units[1].hp)
+	}
+	schema, err := proto.LoadSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := schema.Recv[20004]
+	data, err := proto.Encode(proto.DefaultOptions(), fields, roundPlays(r[0], 1, combatDrama))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := proto.Decode(proto.DefaultOptions(), fields, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := report.Arr("skill_plays")[0].Arr("effect_play")
+	if len(sent) != 2 || sent[1].Int("hp") != 250 || sent[1].Int("hp_changed") != 0 || sent[0].Int("hp") != 900 {
+		t.Fatalf("boss exchange on the wire: %+v", sent)
+	}
+	// Swap the sides. A full ally can lose HP when the highest enemy has less.
+	sim.units[0].ours, sim.units[1].ours = false, true
+	p := sim.lifeSurgery(&sim.units[0], 545401, 1)
+	if sim.units[0].hp != 250 || sim.units[1].hp != 900 || len(p.Arr("effect_play")) != 2 {
+		t.Fatalf("mirrored swap %+v", p)
+	}
+	sim.units[1].hp = 0
+	if sim.lifeSurgery(&sim.units[0], 545401, 1) != nil || sim.lifeSurgery(&sim.units[1], 545401, 1) != nil {
+		t.Fatal("a defeated side participated in a swap")
+	}
+}
+
+func TestLifeSurgeryTrainingRound(t *testing.T) {
+	l, sid, options := trainingCase(t, 545401)
+	options.Health = map[int64]int64{1: 400, 2: 900, 4: 2600, 10: 2500, 11: 4700, 12: 4200, 13: 100, 14: 0, 15: 900}
+	r := trainingStep(t, l, sid, options, "round")
+	for pos, want := range map[int64]int64{1: 4700, 2: 4200, 4: 2600, 10: 2500, 11: 400, 12: 900, 14: 0} {
+		if r.StateHealth[pos] != want {
+			t.Fatalf("position %d got %d, want %d", pos, r.StateHealth[pos], want)
+		}
+	}
+	if len(r.Passives) != 1 || !r.Passives[0].Triggered || len(r.Passives[0].Events) != 2 ||
+		r.Statistics.TotalDamage != 0 || r.Statistics.TotalHealing != 0 || !damageRow(r.Statistics, 11).Exchanged {
+		t.Fatalf("unexpected swap report %+v / %+v", r.Passives, r.Statistics)
+	}
+}
+
 // Check the individual plays sent to the H5, not only the eventual HP totals.
 func slashTargets(t *testing.T, plays []proto.Message, id, actor int64) []int64 {
 	t.Helper()

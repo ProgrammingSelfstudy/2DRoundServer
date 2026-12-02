@@ -220,3 +220,24 @@ func TestRequestBodyRules(t *testing.T) {
 		t.Fatalf("security headers: %v", r.Header)
 	}
 }
+
+func TestLoginLimiterBoundsExpiryAndLockout(t *testing.T) {
+	now := time.Unix(100, 0)
+	limiter := newLoginLimiter(func() time.Time { return now })
+	for i := 0; i < maxFailures; i++ {
+		limiter.fail("member", "local")
+	}
+	for i := 0; i <= maxLoginAttempts; i++ {
+		limiter.fail(fmt.Sprint(i), "local")
+	}
+	if len(limiter.entries) != maxLoginAttempts {
+		t.Fatal("attempt capacity", len(limiter.entries))
+	}
+	if blocked, wait := limiter.blocked("Member", "local"); !blocked || wait != lockout {
+		t.Fatal("lost active lock", wait)
+	}
+	now = now.Add(lockout)
+	if blocked, _ := limiter.blocked("member", "local"); blocked || len(limiter.entries) != 0 {
+		t.Fatal("expired records retained")
+	}
+}

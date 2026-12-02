@@ -269,6 +269,10 @@ for bid, r in sorted(rows.items()):
         out[bid].update(how="front", n=1, hp_cost_pct=15, attack_cap=cap, chase_kill=True,
                         des=f"索隆每次施放消耗自身最大生命值的15%，优先攻击敌方前排1人，造成自身攻击力{dmg}%的真实伤害。"
                             f"无视防御和免伤，单次伤害上限为自身攻击力的{cap}倍。击杀本次目标后立即再次施放，直至目标存活或一方无人存活。")
+    if 545401 <= bid <= 545404:
+        out[bid].update(how="hp_exchange", n=2, buffs=[],
+                        des="每回合结束时，我方当前生命值最低的两人与敌方当前生命值最高的两人依次配对，互换当前生命值。"
+                            "仅选存活单位，普通怪和首领也可被选中。不足两对时按实际对数结算，换入血量以各自的生命上限为限。")
     if typ == "passive_skill":
         if r[14]:
             out[bid]["passive_stats"] = {key: value for key, value in r[14]}

@@ -116,7 +116,7 @@ func TestHeroSkillPresentationPublication(t *testing.T) {
 		Skills       map[int64]struct{ Name string }
 	}
 	if reply.Code != 200 || json.Unmarshal(reply.Body.Bytes(), &payload) != nil || payload.Presentation[151101] != want ||
-		len(payload.Presentation) != 5 || payload.Presentation[541101].Description == "" || payload.Skills[151101].Name != draft.Skill.Name || !slices.Contains(payload.HeroStars["90527_9"], 771303) {
+		len(payload.Presentation) != 9 || payload.Presentation[545404].Description == "" || payload.Presentation[541101].Description == "" || payload.Skills[151101].Name != draft.Skill.Name || !slices.Contains(payload.HeroStars["90527_9"], 771303) {
 		t.Fatal("H5 did not receive the skill rule and its grade-specific display")
 	}
 	if r := e.do(editor, "PUT", url, map[string]any{"revision": 2, "icon": catalog.Slots[j].Icon, "description": ""}); r.Status != 200 {

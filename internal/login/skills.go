@@ -3,15 +3,27 @@ package login
 import (
 	"encoding/json"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
 
 	"2droundserver/internal/game"
 )
 
+// Keep CPU available for logins while public previews run their counterfactual fights.
+var previewSlots = make(chan struct{}, max(1, min(4, runtime.GOMAXPROCS(0)/2)))
+
 func (s *Server) skillPreview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	select {
+	case previewSlots <- struct{}{}:
+		defer func() { <-previewSlots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "训练场繁忙，请稍后重试", http.StatusTooManyRequests)
 		return
 	}
 	if r.URL.Query().Get("roster") == "1" {

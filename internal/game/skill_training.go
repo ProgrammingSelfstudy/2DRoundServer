@@ -82,8 +82,8 @@ func (training PreviewTraining) heroSkills(slot *GameSkillSlot) ([]int64, error)
 	}
 	p := partnerTable[hero]
 	base := slot.BID
-	if isPreviewAsura(base) {
-		base -= 10
+	if anchor, ok := variantAnchor(base); ok {
+		base = anchor.BID
 	}
 	for grade, row := range p.Stars {
 		if training.Star != 0 && grade != strconv.Itoa(training.Star) {

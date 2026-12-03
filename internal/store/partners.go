@@ -19,7 +19,8 @@ type Partner struct {
 	Holy                 []HolyPiece  // worn holy equipment (神装), by slot
 	Horcrux              HorcruxState // the hero's horcrux (魂器)
 	EndTime              int64        // when an empowered hero ends (0 = it stays)
-	GuildSkillLevels     map[int]int  // ordinary guild skill steps by career for an H5 role
+	GuildDuelLevels      map[int]GuildDuelLevel
+	GuildSkillLevels     map[int]int // ordinary guild skill steps by career for an H5 role
 }
 
 // Equip is one worn piece of equipment.

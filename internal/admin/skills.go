@@ -46,7 +46,11 @@ func (s *Server) skills(w http.ResponseWriter, r *http.Request, p *principal) {
 	writeJSON(w, 200, map[string]any{"revision": v.Revision, "skills": v.Library.Config.Skills, "units": v.Library.Config.Units, "statuses": v.Library.Config.Statuses,
 		"bindings": v.Library.Bindings, "slots": game.GameSkillSlots(), "descriptions": desc, "gameURL": cfg["h5_game_url"], "frameOrigin": h5FrameOrigin(cfg["h5_game_url"]),
 		"heroes": game.GameSkillHeroes(), "art": game.GameSkillArtwork(), "presentation": v.Library.Presentation,
-		"native": v.Library.Native, "nativeDescriptions": game.NativeDescriptions(v.Library)})
+		"native": game.PublishedNative(v.Library), "nativeDescriptions": game.NativeDescriptions(v.Library)})
+}
+
+func (s *Server) skillSources(w http.ResponseWriter, r *http.Request, p *principal) {
+	writeJSON(w, 200, map[string]any{"items": game.SkillSourceCatalog()})
 }
 
 func (s *Server) setNativeSkill(w http.ResponseWriter, r *http.Request, p *principal) {
@@ -89,7 +93,7 @@ func (s *Server) setNativeSkill(w http.ResponseWriter, r *http.Request, p *princ
 		return
 	}
 	s.audit(r, p, "skill.native", r.PathValue("id"), map[string]any{"revision": rev, "tuning": q.Tuning})
-	writeJSON(w, 200, map[string]any{"revision": rev, "native": next.Native, "nativeDescriptions": game.NativeDescriptions(next)})
+	writeJSON(w, 200, map[string]any{"revision": rev, "native": game.PublishedNative(next), "nativeDescriptions": game.NativeDescriptions(next)})
 }
 
 func (s *Server) setSkillPresentation(w http.ResponseWriter, r *http.Request, p *principal) {

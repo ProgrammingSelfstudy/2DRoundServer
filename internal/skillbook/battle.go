@@ -52,25 +52,26 @@ func distance(a, b *fighter) int {
 
 // Event is one line of the report. Actor and Target are fighter indexes, -1 for none.
 type Event struct {
-	Seq      int    `json:"seq"`
-	Round    int    `json:"round"`
-	Type     string `json:"type"`
-	RootCast int    // enclosing cast, including its triggered effects
-	Depth    int    `json:"depth"`
-	Actor    int    `json:"actor"`
-	Target   int    `json:"target"`
-	Skill    string `json:"skill,omitempty"`
-	On       string `json:"on,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Amount   int64  `json:"amount,omitempty"`
-	Overkill int64  `json:"-"`                  // damage remaining after shields and the target's last HP
-	Absorbed int64  `json:"absorbed,omitempty"` // taken by the shield, not part of amount
-	HP       int64  `json:"hp"`
-	Shield   int64  `json:"shield,omitempty"`
-	Crit     bool   `json:"crit,omitempty"`
-	Shape    string `json:"shape,omitempty"`
-	Move     *Move  `json:"move,omitempty"`
-	Hits     []int  `json:"hits,omitempty"` // the fighters a cast chose
+	RemovedNative []NativeBuff `json:"-"`
+	Seq           int          `json:"seq"`
+	Round         int          `json:"round"`
+	Type          string       `json:"type"`
+	RootCast      int          // enclosing cast, including its triggered effects
+	Depth         int          `json:"depth"`
+	Actor         int          `json:"actor"`
+	Target        int          `json:"target"`
+	Skill         string       `json:"skill,omitempty"`
+	On            string       `json:"on,omitempty"`
+	Status        string       `json:"status,omitempty"`
+	Amount        int64        `json:"amount,omitempty"`
+	Overkill      int64        `json:"-"`                  // damage remaining after shields and the target's last HP
+	Absorbed      int64        `json:"absorbed,omitempty"` // taken by the shield, not part of amount
+	HP            int64        `json:"hp"`
+	Shield        int64        `json:"shield,omitempty"`
+	Crit          bool         `json:"crit,omitempty"`
+	Shape         string       `json:"shape,omitempty"`
+	Move          *Move        `json:"move,omitempty"`
+	Hits          []int        `json:"hits,omitempty"` // the fighters a cast chose
 }
 
 type event struct {
@@ -81,6 +82,7 @@ type event struct {
 }
 
 type battle struct {
+	native   NativeStatuses
 	hitBonus func(actor, target int, skill string, hp, maxHP int64) int64
 	c        *Config
 	rng      *rand.Rand
@@ -116,6 +118,9 @@ func (b *battle) emit(e Event) {
 
 // get applies the configured layers in order: adds first, then the summed permille of the same layer.
 func (b *battle) get(f *fighter, stat string) int64 {
+	if stat == "crit" && f.Stats["critBlocked"] > 0 {
+		return 0
+	}
 	v := f.Stats[stat]
 	for _, layer := range b.c.Rules.StatLayers {
 		var add, per int64
@@ -154,6 +159,13 @@ func (b *battle) stats(f *fighter) map[string]int64 {
 	return out
 }
 
+func (b *battle) healing(source int, target *fighter, amount int64) int64 {
+	if b.native != nil {
+		return b.native.HealingReceived(source, target.idx, amount)
+	}
+	return amount
+}
+
 func (b *battle) tickStatuses() {
 	for _, f := range b.units {
 		if f.hp <= 0 {
@@ -161,15 +173,15 @@ func (b *battle) tickStatuses() {
 		}
 		for _, s := range slices.Clone(f.status) {
 			if s.def.DotPct > 0 && f.hp > 0 {
-				b.lose(nil, f, max(1, s.atk*s.def.DotPct/100*int64(s.stacks)), Event{Type: "dot", Actor: -1, Target: f.idx, Status: s.def.ID})
+				b.lose(nil, f, max(1, s.atk*s.def.DotPct/100*int64(s.stacks)), Event{Type: "dot", Actor: s.owner - 1, Target: f.idx, Skill: s.source, Status: s.def.ID})
 			}
 		}
 		for _, s := range slices.Clone(f.status) {
 			if s.def.HotPct > 0 && f.hp > 0 {
-				n := min(s.atk*s.def.HotPct/100*int64(s.stacks), b.get(f, "hp")-f.hp)
+				n := min(b.healing(s.owner-1, f, s.atk*s.def.HotPct/100*int64(s.stacks)), b.get(f, "hp")-f.hp)
 				if n > 0 {
 					f.hp += n
-					b.emit(Event{Type: "hot", Actor: -1, Target: f.idx, Status: s.def.ID, Amount: n, HP: f.hp, Shield: f.shield})
+					b.emit(Event{Type: "hot", Actor: s.owner - 1, Target: f.idx, Skill: s.source, Status: s.def.ID, Amount: n, HP: f.hp, Shield: f.shield})
 				}
 			}
 		}
@@ -191,6 +203,22 @@ func (b *battle) drop(f *fighter, s *active, why string) {
 	b.emit(Event{Type: why, Actor: -1, Target: f.idx, Status: s.def.ID, HP: f.hp, Shield: f.shield})
 }
 
+func (f *fighter) hasDispellable(good bool) bool {
+	return slices.ContainsFunc(f.status, func(a *active) bool { return a.def.Dispellable && a.def.Good == good })
+}
+
+func (b *battle) dispel(t *fighter, good bool, count int) int {
+	removed := 0
+	for i := len(t.status) - 1; i >= 0 && removed < count; i-- {
+		a := t.status[i]
+		if a.def.Dispellable && a.def.Good == good {
+			b.drop(t, a, "dispel")
+			removed++
+		}
+	}
+	return removed
+}
+
 func (f *fighter) controlled() bool {
 	return slices.ContainsFunc(f.status, func(s *active) bool { return s.def.Control })
 }
@@ -204,11 +232,12 @@ func (b *battle) useful(f *fighter, s *Skill) bool {
 		for _, t := range b.candidates(f, g, ev, nil) {
 			switch e.Kind {
 			case "heal":
-				if t.hp < b.get(t, "hp") {
+				if t.hp < b.get(t, "hp") && b.healing(f.idx, t, 1000) > 0 {
 					return true
 				}
 			case "dispel":
-				if slices.ContainsFunc(t.status, func(a *active) bool { return a.def.Dispellable && a.def.Good != (t.team == f.team) }) {
+				good := t.team != f.team
+				if t.hasDispellable(good) || b.native != nil && b.native.HasDispellable(t.idx, good) {
 					return true
 				}
 			case "status":
@@ -406,7 +435,7 @@ func (b *battle) apply(f, t *fighter, s *Skill, x Effect, depth int) {
 			b.strike(f, t, s, x, amount(), depth)
 		}
 	case "heal":
-		n := min(amount(), b.get(t, "hp")-t.hp)
+		n := min(b.healing(f.idx, t, amount()), b.get(t, "hp")-t.hp)
 		if n > 0 {
 			t.hp += n
 			ev.Type, ev.Amount, ev.HP, ev.Shield = "heal", n, t.hp, t.shield
@@ -421,11 +450,17 @@ func (b *battle) apply(f, t *fighter, s *Skill, x Effect, depth int) {
 		ev.Type, ev.Amount, ev.HP, ev.Shield = "shield", n, t.hp, t.shield
 		b.emit(ev)
 	case "revive":
+		if b.native != nil && !b.native.CanRevive(t.idx) {
+			return
+		}
 		t.hp = min(b.get(t, "hp"), max(1, amount()))
 		ev.Type, ev.Amount, ev.HP = "revive", t.hp, t.hp
 		b.emit(ev)
 	case "status":
 		d := b.states[x.Status]
+		if d.Control && t.Stats["controlImmune"] != 0 || !d.Good && t.Stats["effectResist"] > 0 && b.rng.Int64N(1000) < t.Stats["effectResist"] {
+			return
+		}
 		if i := slices.IndexFunc(t.status, func(a *active) bool { return a.def == d }); i >= 0 {
 			a := t.status[i]
 			a.source, a.owner = s.ID, f.idx+1
@@ -437,11 +472,13 @@ func (b *battle) apply(f, t *fighter, s *Skill, x Effect, depth int) {
 		ev.Type, ev.Status, ev.HP, ev.Shield = "status", d.ID, t.hp, t.shield
 		b.emit(ev)
 	case "dispel":
-		left := x.Count
-		for _, a := range slices.Backward(slices.Clone(t.status)) {
-			if left > 0 && a.def.Dispellable && a.def.Good != (t.team == f.team) {
-				b.drop(t, a, "dispel")
-				left--
+		good := t.team != f.team
+		left := x.Count - b.dispel(t, good, x.Count)
+		if left > 0 && b.native != nil {
+			ev.RemovedNative = b.native.Dispel(t.idx, good, left)
+			if len(ev.RemovedNative) > 0 {
+				ev.Type, ev.HP, ev.Shield = "dispel", t.hp, t.shield
+				b.emit(ev)
 			}
 		}
 	case "cast":
@@ -465,6 +502,13 @@ func (b *battle) strike(f, t *fighter, s *Skill, x Effect, base int64, depth int
 			return
 		}
 	}
+	if b.native != nil {
+		if shield := b.native.ConsumeShield(t.idx); shield != nil {
+			ev.RemovedNative, ev.HP, ev.Shield = []NativeBuff{*shield}, t.hp, t.shield
+			b.emit(ev)
+			return
+		}
+	}
 	v := base
 	for _, stage := range b.c.Rules.DamageStages {
 		switch stage {
@@ -476,7 +520,7 @@ func (b *battle) strike(f, t *fighter, s *Skill, x Effect, base int64, depth int
 		case "bonus":
 			per := int64(0)
 			if !x.True {
-				per = b.get(f, "dmgUp")
+				per = b.get(f, "dmgUp") + f.Stats["nativeDamageBonus"]
 			}
 			if x.Bonus != 0 && b.matches(t, x.When) {
 				per += x.Bonus
@@ -488,7 +532,7 @@ func (b *battle) strike(f, t *fighter, s *Skill, x Effect, base int64, depth int
 			}
 			v = v * (1000 + b.c.Rules.CounterBonus) / 1000
 		case "crit":
-			if x.NoCrit || b.rng.Int64N(1000) >= b.get(f, "crit") {
+			if x.NoCrit || b.rng.Int64N(1000) >= b.get(f, "crit")-t.Stats["tenacity"] {
 				continue
 			}
 			ev.Crit = true
@@ -497,7 +541,7 @@ func (b *battle) strike(f, t *fighter, s *Skill, x Effect, base int64, depth int
 			if x.True {
 				continue
 			}
-			v = v * (1000 - min(b.c.Rules.MitigationCap, b.get(t, "dmgDown"))) / 1000
+			v = v * (1000 - min(b.c.Rules.MitigationCap, b.get(t, "dmgDown")+t.Stats["nativeDamageResist"])) / 1000
 		case "variance":
 			if k := b.c.Rules.Variance; k > 0 {
 				v = v * (1000 - k + b.rng.Int64N(2*k+1)) / 1000
@@ -511,7 +555,11 @@ func (b *battle) strike(f, t *fighter, s *Skill, x Effect, base int64, depth int
 	if b.hitBonus != nil {
 		v = v * (100 + b.hitBonus(f.idx, t.idx, s.ID, t.hp, b.get(t, "hp"))) / 100
 	}
-	b.lose(f, t, max(1, v), ev)
+	v = max(1, v)
+	if b.native != nil {
+		v, ev.RemovedNative = b.native.AbsorbDamage(t.idx, v)
+	}
+	b.lose(f, t, v, ev)
 	at := event{attacker: f, victim: t, depth: depth}
 	raise := func(name string, subject *fighter) {
 		at.name, at.subject = name, subject
@@ -555,6 +603,9 @@ func (b *battle) fire(ev event) {
 		return cmp.Or(cmp.Compare(b.get(y, "speed"), b.get(x, "speed")), cmp.Compare(x.team^b.first, y.team^b.first), cmp.Compare(x.cell, y.cell))
 	})
 	for _, f := range owners {
+		if b.native != nil && b.native.BlocksPassives(f.idx) {
+			continue
+		}
 		for _, s := range f.skills {
 			tr := s.Trigger
 			if tr == nil || tr.On != ev.name {

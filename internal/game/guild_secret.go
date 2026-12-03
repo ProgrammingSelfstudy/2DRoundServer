@@ -629,6 +629,7 @@ func (g *GuildService) registerSecret(r *gateway.Router) {
 		}
 		unit, obj := monsterOf(*stand, 0)
 		fightHP := max(st.MaxHP, 1)
+		unit.fixedEncounterHP = true
 		unit.hp, unit.maxHP = fightHP, fightHP
 		obj["hp"], obj["hp_max"] = fightHP, fightHP
 		rounds, _, sim := playFightOpts(team, []fightUnit{unit}, rngOf(), int(guildBossCfg.Const["action_time"]), true)

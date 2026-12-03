@@ -1866,7 +1866,7 @@ func (a *atSvc) wheel(mine, theirs []atLive, rng *rand.Rand, h5 bool) (*atPlan, 
 			p.wins++
 			continue
 		}
-		rounds, won := buildFight(mu, tu, rng)
+		rounds, won, _ := playDuel(mu, tu, rng, maxFightRounds)
 		d := atDuel{Ret: 2, ARID: mine[i].RID, ASrv: mine[i].SrvID, BRID: theirs[j].RID, BSrv: theirs[j].SrvID, AOrder: int64(i + 1), BOrder: int64(j + 1),
 			APower: mine[i].Power, BPower: theirs[j].Power, AForm: mf, BForm: tf, AList: mine[i].Heroes, BList: theirs[j].Heroes}
 		if won {

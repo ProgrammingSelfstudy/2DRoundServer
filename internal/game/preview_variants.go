@@ -20,6 +20,21 @@ var trainingVariants = func() map[int64]skillRule {
 	return v.Skills
 }()
 
+// Some final transformation grades have no matching partner-star slot. Use the
+// closest available base animation for the preview, keeping the chosen grade's rule.
+func variantAnchor(id int64) (GameSkillSlot, bool) {
+	if _, ok := trainingVariants[id]; !ok {
+		return GameSkillSlot{}, false
+	}
+	family := map[int64]int64{52050: 52010, 52150: 52110, 54131: 54130, 54650: 54610, 55350: 55310, 76431: 76410, 77311: 77310}[id/10]
+	for grade := id % 10; grade > 0; grade-- {
+		if slot, err := FindGameSkill(10*family + grade); err == nil {
+			return slot, true
+		}
+	}
+	return GameSkillSlot{}, false
+}
+
 func (b *trainingBattle) attackRule(id int64, r skillRule, take int) (int64, skillRule) {
 	u := b.owner()
 	base := id
@@ -95,7 +110,7 @@ func (b *trainingBattle) attackRule(id int64, r skillRule, take int) (int64, ski
 		}
 	}
 	if u.hasNativeTuning(id) {
-		r = applyNative(r, u.publication.Native[id])
+		r = applyNative(r, publishedTuning(id, u.publication.Native[id]))
 	} else if take > 0 && r.Side == 1 && !purgatorySlash(id) {
 		r.N = take
 		if r.How == "all" || r.How == "front_middle" {

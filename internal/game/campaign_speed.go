@@ -109,9 +109,12 @@ func wornSpeed(h store.Partner) (total speedBonus) {
 }
 
 type campaignTraining struct {
-	all   speedBonus
-	camp  map[int64]speedBonus
-	skins map[int64]bool
+	hallow      *hwOne
+	hallowAttrs map[string]int64
+	sprite      *campaignSprite
+	all         speedBonus
+	camp        map[int64]speedBonus
+	skins       map[int64]bool
 }
 
 func (c campaignTraining) forHero(h store.Partner) speedBonus {
@@ -142,9 +145,12 @@ func campaignTrainingOf(st *store.Store, rid int64, form store.Formation, now in
 		return c, err
 	}
 	if h := halls.hallow(form.HallowsID); h != nil && h.ID > 0 && h.ID <= int64(len(hallowsCfg.SkillAttr)) {
+		c.hallow = h
+		c.hallowAttrs = make(map[string]int64)
 		for _, r := range hallowsCfg.SkillAttr[h.ID-1] {
 			if h.Step >= r.Level {
 				for _, v := range r.Attr {
+					c.hallowAttrs[v.Key] += v.Val
 					if v.Key == "speed" {
 						c.all.Flat += v.Val
 					}
@@ -177,12 +183,19 @@ func campaignTrainingOf(st *store.Store, rid int64, form store.Formation, now in
 		c.all = c.all.plus(initiative.Fruits["level"][id+"_"+strconv.FormatInt(f.Level, 10)])
 		c.all = c.all.plus(initiative.Fruits["star"][id+"_"+strconv.FormatInt(f.Star, 10)])
 	}
-	if team := elves.Teams[strconv.FormatInt(form.Type, 10)]["1"]; len(team.Sprites) > 0 {
+	team, selected := elves.Teams[strconv.FormatInt(form.Type, 10)]["1"]
+	if !selected {
+		for i, bid := range elves.Slots {
+			team.Sprites = append(team.Sprites, elfinSlot{int64(i + 1), bid})
+		}
+	}
+	if len(team.Sprites) > 0 {
 		bag, err := st.RoleItems(rid)
 		if err != nil {
 			return c, err
 		}
 		c.all.Flat += campaignHelperSpeed(elves, team.Sprites, bag)
+		c.sprite = newCampaignSprite(&elves, team.Sprites, bag)
 	}
 	owned, err := st.SkinsOf(rid, now)
 	if err != nil {

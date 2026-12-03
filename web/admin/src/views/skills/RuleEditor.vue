@@ -182,6 +182,7 @@
       >
     </div>
     <p v-if="previewStatus" role="status" data-testid="preview-result">{{ previewStatus }}</p>
+    <SkillPassiveReport v-if="replay?.passives?.length && displayStats === replay.statistics" :passives="replay.passives" />
     <SkillDamageReport v-if="displayStats || replay?.statistics" :statistics="displayStats || replay!.statistics" />
     <el-dialog
       v-model="trainerOpen"
@@ -201,6 +202,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { ElMessage } from "element-plus";
 import NativeSkillFields from "./NativeSkillFields.vue";
 import SkillDamageReport from "./SkillDamageReport.vue";
+import SkillPassiveReport from "./SkillPassiveReport.vue";
 import {
   checkSkill,
   previewSkill,

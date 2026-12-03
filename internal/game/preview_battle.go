@@ -11,10 +11,10 @@ func defenseOf(u *fightUnit) int64 {
 	if u.bookStats != nil {
 		return u.bookStats["def"]
 	}
-	permille := 1000 + u.previewMods["def"]*10 + u.previewMods["~def"]
+	permille := 1000 + (sumPct(u, "def_up")-sumPct(u, "def_down"))*10 + u.previewMods["def"]*10 + u.previewMods["~def"]
 	if u.previewMods != nil {
 		for _, m := range u.buffs {
-			if m.remain > 0 {
+			if m.remain > 0 && m.kind != "def_up" && m.kind != "def_down" {
 				mods := statusMods(trainingStatuses[m.bid].Text)
 				permille += mods["def"]*10 + mods["~def"]
 			}

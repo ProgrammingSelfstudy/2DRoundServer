@@ -752,7 +752,7 @@ func RegisterArena(r *gateway.Router, st *store.Store) {
 			}
 		}
 		intro := arenaFightIntro(role.Name, opp.Name, form.FormationType, oform, req.Int("is_auto"), len(team), append(objects, foeObjects...))
-		rounds, won, sim := playFight(team, foes, rngOf(), maxFightRounds)
+		rounds, won, sim := playDuel(team, foes, rngOf(), maxFightRounds)
 		if err := acceptArenaChallenge(s, st, role.RID); err != nil {
 			return err
 		}

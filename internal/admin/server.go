@@ -97,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 	route("GET /api/meta", levRead, s.meta)
 	route("GET /api/skills", levRead, s.skills)
 	route("POST /api/skills/check", levRead, s.editSkill)
+	route("GET /api/skills/sources", levRead, s.skillSources)
 	route("POST /api/skills/preview", levRead, s.editSkill)
 	route("PUT /api/skills/{id}", levWrite, s.editSkill)
 	route("PUT /api/skills/slots/{id}/presentation", levWrite, s.setSkillPresentation)

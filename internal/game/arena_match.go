@@ -226,7 +226,7 @@ func startArenaFight(s *gateway.Session, st *store.Store, fights *FightService, 
 		return refuseArenaChallenge(s, "对手已无法应战，请刷新列表")
 	}
 	intro := arenaFightIntro(role.Name, opp.Name, form.FormationType, oform, auto, len(team), append(objects, foeObjects...))
-	rounds, won, sim := playFight(team, foes, rng, maxFightRounds)
+	rounds, won, sim := playDuel(team, foes, rng, maxFightRounds)
 	stats, bid, hurt, total := lineupDamageTable(role, form.Slots, attack.byID)
 	_, power := describeArenaLineup(form.Slots, attack.byID)
 	face := int64(role.FaceID)

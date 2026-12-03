@@ -114,8 +114,10 @@ func partnerStats(p store.Partner) (hp, atk, def, speed int64) {
 	hp, atk, def, speed = artifactBonus(p.Artifacts, hp, atk, def, speed) // worn artifacts
 	hp, atk, def, speed = holyBonus(p.Holy, hp, atk, def, speed)          // worn holy equipment
 	hp, atk, def, speed = horcruxBonus(p.BID, p.Horcrux, hp, atk, def, speed)
-	hp += hp * guildSkillBonus(p, "hp_max_per") / 1000
-	atk += atk * guildSkillBonus(p, "atk_per") / 1000
+	attrs := wornSkillsOf(p).attrs
+	hp += hp * (guildSkillBonus(p, "hp_max_per") + attrs["hp_max_per"]) / 1000
+	atk += attrs["atk"]
+	atk += atk * (guildSkillBonus(p, "atk_per") + attrs["atk_per"]) / 1000
 	speed += guildSkillBonus(p, "speed")
 	return
 }

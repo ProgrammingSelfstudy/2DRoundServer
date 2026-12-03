@@ -55,7 +55,7 @@ func nativeDefaults(id int64, r skillRule) *skillbook.NativeTuning {
 	if r.Type != "active_skill" || r.Side != 1 && r.Side != 2 || id/10 == 53930 {
 		return nil
 	}
-	n := skillbook.NativeTuning{Mode: "count", Count: max(1, r.N), Order: r.How, Damage: r.Dmg, Heal: r.Heal,
+	n := skillbook.NativeTuning{RuleVersion: 1, Mode: "count", Count: max(1, r.N), Order: r.How, Damage: r.Dmg, Heal: r.Heal,
 		Cost: r.CostPct, Cap: r.AttackCap, Chase: r.ChaseKill}
 	if r.How == "all" || r.N >= 9 {
 		n.Mode, n.Count = "all", 0
@@ -93,11 +93,79 @@ func applyNative(r skillRule, n skillbook.NativeTuning) skillRule {
 	return r
 }
 
+// resolvedNative is the base for the slot editor, preview, and production casts.
+func resolvedNative(id int64) skillRule {
+	r := withNativeAttackFormula(id, skillTable[id])
+	if h, ok := supportHeals[id]; ok && h.maxHP == 0 {
+		r.N, r.Side, r.Heal, r.How = h.targets, 2, h.attack, "min_hp"
+		if h.targets == 99 {
+			r.How = "all"
+		}
+	}
+	return r
+}
+
+func followsSupportRule(id int64) bool {
+	h, ok := supportHeals[id]
+	return ok && h.maxHP == 0
+}
+
+func publishedTuning(id int64, n skillbook.NativeTuning) skillbook.NativeTuning {
+	if n.RuleVersion != 0 {
+		return n
+	}
+	raw := skillTable[id]
+	resolved := resolvedNative(id)
+	// Older publications saved an entire form, even when only one field
+	// was edited. Carry its changes over the corrected base in memory.
+	old, current := nativeDefaults(id, raw), nativeDefaults(id, resolved)
+	if old == nil || current == nil {
+		return n
+	}
+	if n.Mode == old.Mode && n.Count == old.Count && n.Percent == old.Percent {
+		n.Mode, n.Count, n.Percent = current.Mode, current.Count, current.Percent
+	}
+	if n.Order == old.Order {
+		n.Order = current.Order
+	}
+	if n.Damage == old.Damage {
+		n.Damage = current.Damage
+	}
+	if n.Heal == old.Heal || resolved.Side == 1 {
+		n.Heal = current.Heal
+	}
+	if n.Cap == old.Cap {
+		n.Cap = current.Cap
+	}
+	if n.Chase == old.Chase {
+		n.Chase = current.Chase
+	}
+	if current.StatusChance != nil || n.StatusChance != nil {
+		changes := maps.Clone(current.StatusChance)
+		for bid, chance := range n.StatusChance {
+			if _, ok := changes[bid]; ok && chance != old.StatusChance[bid] {
+				changes[bid] = chance
+			}
+		}
+		n.StatusChance = changes
+	}
+	n.RuleVersion = current.RuleVersion
+	return n
+}
+
+func PublishedNative(lib *skillbook.Library) map[int64]skillbook.NativeTuning {
+	out := make(map[int64]skillbook.NativeTuning, len(lib.Native))
+	for id, n := range lib.Native {
+		out[id] = publishedTuning(id, n)
+	}
+	return out
+}
+
 func nativeSkill(lib *skillbook.Library, id int64) skillRule {
-	r := skillTable[id]
+	r := resolvedNative(id)
 	if lib != nil {
 		if n, ok := lib.Native[id]; ok {
-			return applyNative(r, n)
+			return applyNative(r, publishedTuning(id, n))
 		}
 	}
 	return r
@@ -121,6 +189,11 @@ func TuneNativeSkill(lib *skillbook.Library, id int64, n *skillbook.NativeTuning
 	if lib.Bindings[id] != "" {
 		return nil, fmt.Errorf("此技能使用模板，请在模板的目标与效果中修改")
 	}
+	if n != nil {
+		copy := publishedTuning(id, *n)
+		copy.RuleVersion = slot.Native.RuleVersion
+		n = &copy
+	}
 	if n == nil || reflect.DeepEqual(*n, *slot.Native) {
 		return lib.WithNative(id, nil), nil
 	}
@@ -129,7 +202,7 @@ func TuneNativeSkill(lib *skillbook.Library, id int64, n *skillbook.NativeTuning
 		n.Mode == "percent" && n.Percent >= 1 && n.Percent <= 100 && n.Count == 0) {
 		return nil, fmt.Errorf("目标须为全体、1 至 9 人或存活人数的 1%% 至 100%%")
 	}
-	if !slices.Contains([]string{"front", "random", "min_hp", "max_atk", "front_middle"}, n.Order) {
+	if !slices.Contains([]string{"front", "random", "min_hp", "max_atk", "front_middle", "rear"}, n.Order) {
 		return nil, fmt.Errorf("选取顺序无效")
 	}
 	if n.Damage < 0 || n.Damage > 10000 || n.Heal < 0 || n.Heal > 10000 || n.TargetHP < 0 || n.TargetHP > 100 ||
@@ -139,7 +212,7 @@ func TuneNativeSkill(lib *skillbook.Library, id int64, n *skillbook.NativeTuning
 	if slot.Side == 1 && n.Heal != slot.Native.Heal || slot.Side == 2 && (n.TargetHP != 0 || n.Damage != slot.Native.Damage) {
 		return nil, fmt.Errorf("目标阵营和效果类型不一致")
 	}
-	if !purgatorySlash(id) && (n.Cost != 0 || n.Cap != 0) {
+	if n.Cost != 0 && !purgatorySlash(id) || n.Cap != 0 && slot.Native.Cap == 0 {
 		return nil, fmt.Errorf("此技能没有耗血与伤害上限配置")
 	}
 	if n.Chase && (slot.Side != 1 || n.Mode != "count" || n.Count != 1 || n.Damage+n.TargetHP == 0) {
@@ -154,12 +227,13 @@ func TuneNativeSkill(lib *skillbook.Library, id int64, n *skillbook.NativeTuning
 }
 
 func nativeDescription(id int64, n skillbook.NativeTuning) string {
-	r := applyNative(skillTable[id], n)
+	n = publishedTuning(id, n)
+	r := applyNative(resolvedNative(id), n)
 	side := "敌方"
 	if r.Side == 2 {
 		side = "友方"
 	}
-	order := map[string]string{"front": "前排优先", "random": "随机选取", "min_hp": "生命比例最低优先", "max_atk": "攻击最高优先", "front_middle": "限前中排"}[n.Order]
+	order := map[string]string{"front": "前排优先", "random": "随机选取", "min_hp": "生命比例最低优先", "max_atk": "攻击最高优先", "rear": "后排优先", "front_middle": "限前中排"}[n.Order]
 	target := side + "全体"
 	if n.Mode == "percent" {
 		target = fmt.Sprintf("%s符合条件的存活单位的%d%%（人数向上取整，%s）", side, n.Percent, order)
@@ -178,7 +252,11 @@ func nativeDescription(id int64, n skillbook.NativeTuning) string {
 		if purgatorySlash(id) {
 			kind = "真实伤害"
 		}
-		fmt.Fprintf(&b, "基础%s为自身攻击力的%d%%", kind, n.Damage)
+		if r.attack.split {
+			fmt.Fprintf(&b, "本次总%s为自身攻击力的%d%%，由选中目标均摊", kind, n.Damage)
+		} else {
+			fmt.Fprintf(&b, "基础%s为自身攻击力的%d%%", kind, n.Damage)
+		}
 		if n.TargetHP > 0 {
 			fmt.Fprintf(&b, "加上目标最大生命值的%d%%", n.TargetHP)
 		}
@@ -192,6 +270,9 @@ func nativeDescription(id int64, n skillbook.NativeTuning) string {
 	}
 	if n.Heal > 0 {
 		fmt.Fprintf(&b, "每个目标回复相当于自身攻击力%d%%的生命值。", n.Heal)
+	}
+	if supportHeals[id].overflow {
+		b.WriteString("溢出治疗转为等量护盾，持续2回合。")
 	}
 	for _, status := range r.Buffs {
 		if status.Negative == (r.Side == 1) && status.Name != "" {
@@ -242,17 +323,28 @@ func NativePresentation(lib *skillbook.Library) map[int64]skillbook.SkillPresent
 func (f *fightSim) nextPursuit(u *fightUnit, play proto.Message, order int) proto.Message {
 	id := play.Int("skill_bid")
 	r := u.nativeSkill(id)
-	if !r.ChaseKill || u.boundSkill(id) != nil || u.hp <= 0 || u.previewMods["held"] > 0 || u.book != nil && u.book.runtime.Held(u.bookIndex) {
+	if !r.ChaseKill {
+		return f.wornPursuit(u, play, order)
+	}
+	if u.boundSkill(id) != nil || u.hp <= 0 || u.previewMods["held"] > 0 || u.book != nil && u.book.runtime.Held(u.bookIndex) {
 		return nil
 	}
 	pos := play.Int("target")
 	hits := play.Arr("effect_play")
-	if len(hits) == 0 || hits[0].Int("target") != pos || hits[0].Int("is_dead") == 0 || hits[0].Int("hp_changed") >= 0 || hits[0].Int("is_hit") == 0 {
+	if !slices.ContainsFunc(hits, func(hit proto.Message) bool {
+		return hit.Int("target") == pos && hit.Int("is_dead") != 0 && hit.Int("hp_changed") < 0 && hit.Int("is_hit") != 0
+	}) {
 		return nil
 	}
 	foes := f.alive(!u.ours)
 	if len(foes) == 0 || slices.ContainsFunc(foes, func(t *fightUnit) bool { return t.pos == pos }) {
 		return nil
+	}
+	if id/10 == 75930 && !u.hasNativeTuning(id) {
+		if u.lastFireFlowerPursuit == f.round {
+			return nil
+		}
+		u.lastFireFlowerPursuit = f.round
 	}
 	return f.castNativeSkill(u, id, r, order, foes, f.alive(u.ours), false)
 }

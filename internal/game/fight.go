@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,6 +42,9 @@ var skillsJSON []byte
 // percents of the caster's attack; How says which targets (front, random, max_atk,
 // min_hp, all) and N how many; Side 1 targets the enemy, 2 the own side.
 type skillRule struct {
+	Sprite        *spriteFormula `json:"sprite,omitempty"`
+	spriteDamage  int64
+	attack        nativeAttackFormula
 	Description   string `json:"des"`
 	Name          string `json:"name"`
 	Normal        int    `json:"normal"`
@@ -71,7 +75,7 @@ type skillRule struct {
 
 // pure reports a skill that neither hurts nor heals: it only adds statuses or purges.
 func (r skillRule) pure() bool {
-	return r.Normal != 1 && r.Dmg == 0 && r.TargetHPPct == 0 && r.Heal == 0
+	return r.Normal != 1 && r.attack.ownHP == 0 && r.Dmg == 0 && r.TargetHPPct == 0 && r.Heal == 0
 }
 
 // givesStatus reports whether the script can play something for the skill's statuses.
@@ -93,16 +97,17 @@ func (r skillRule) givesStatus() bool {
 // is shown but changes nothing. Negative ones go to the enemy targets of a skill,
 // the others to the own side.
 type buffRule struct {
-	Bid      int64  `json:"bid"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind"`
-	Pct      int64  `json:"pct"`
-	Rounds   int    `json:"rounds"`
-	Stack    bool   `json:"stack"`
-	Negative bool   `json:"negative"`
-	Base     string `json:"base"`   // regen: what Pct is a percent of, "atk" or "maxhp"
-	Keep     bool   `json:"keep"`   // cannot be purged
-	Chance   int64  `json:"chance"` // percent
+	IgnoreControlRate bool
+	Bid               int64  `json:"bid"`
+	Name              string `json:"name"`
+	Kind              string `json:"kind"`
+	Pct               int64  `json:"pct"`
+	Rounds            int    `json:"rounds"`
+	Stack             bool   `json:"stack"`
+	Negative          bool   `json:"negative"`
+	Base              string `json:"base"`   // regen: what Pct is a percent of, "atk" or "maxhp"
+	Keep              bool   `json:"keep"`   // cannot be purged
+	Chance            int64  `json:"chance"` // percent
 }
 
 // plays reports whether the script turns the status into numbers; the other kinds
@@ -117,6 +122,7 @@ func (r buffRule) plays() bool {
 
 // activeBuff is a status on a unit while the script is made.
 type activeBuff struct {
+	spriteMods      map[string]int64
 	id, bid         int64 // id is unique in the fight (the client tells buffs apart by it)
 	kind            string
 	pct             int64
@@ -162,27 +168,44 @@ const spiritPos = 41
 
 // fightUnit is one fighter while the script is made.
 type fightUnit struct {
-	publication                            *skillbook.Library
-	book                                   *authoredFight
-	bookIndex                              int
-	bookStats                              map[string]int64
-	previewBase                            map[string]int64
-	previewMods                            map[string]int64
-	career                                 int64
-	guild                                  guildCombatBonus
-	pos, speed, hp, maxHP, atk             int64
-	power, breakLev                        int64
-	damage, taken, healing                 int64
-	crit, critRatio                        int64 // per mille; critRatio 1500 = x1.5
-	skills                                 []int64
-	camp                                   int64
-	openingMitigation                      int64
-	marineAura, sex, baseSpeed, level, def int64
-	training                               speedBonus
-	awakened                               bool
-	ours                                   bool
-	lastCast                               map[int64]int // skill -> round of its last cast
-	buffs                                  []*activeBuff
+	longBuff                                            bool
+	wornActive, wornCastScale, agileSpeed, chargeBonus  int64
+	wornHeals                                           []proto.Message
+	soulRound                                           int
+	soulSpent                                           bool
+	hallow                                              *battleHallow
+	hallowHit, hallowCure                               int64
+	sprite                                              *campaignSprite
+	noReviveThrough                                     int
+	healReceived, effectResist, dodgeRate, damageResist int64
+	formationAtk, bonusDefense                          int64
+	fixedEncounterHP                                    bool
+	openingObject                                       proto.Message
+	worn                                                wornBattleSkills
+	duelTraining                                        guildDuelTraining
+	publication                                         *skillbook.Library
+	book                                                *authoredFight
+	bookIndex                                           int
+	lastFireFlowerPursuit                               int
+	formationCell                                       int // player formation cell before the side-specific wire offset
+	bookStats                                           map[string]int64
+	previewBase                                         map[string]int64
+	previewMods                                         map[string]int64
+	career                                              int64
+	guild                                               guildCombatBonus
+	pos, speed, hp, maxHP, atk                          int64
+	power, breakLev                                     int64
+	damage, taken, healing                              int64
+	crit, critRatio                                     int64 // per mille; critRatio 1500 = x1.5
+	skills                                              []int64
+	camp                                                int64
+	openingMitigation                                   int64
+	marineAura, sex, baseSpeed, level, def              int64
+	training                                            speedBonus
+	awakened                                            bool
+	ours                                                bool
+	lastCast                                            map[int64]int // skill -> round of its last cast
+	buffs                                               []*activeBuff
 }
 
 func (u *fightUnit) loseHP(source *fightUnit, amount int64) {
@@ -193,25 +216,41 @@ func (u *fightUnit) loseHP(source *fightUnit, amount int64) {
 	}
 }
 
-func (u *fightUnit) gainHP(source *fightUnit, amount int64) {
+func (u *fightUnit) effectiveHealing(amount int64) int64 {
+	if u.hasBid(21890) {
+		return 0
+	}
+	return max(0, amount) * max(0, 1000+u.healReceived) / 1000
+}
+
+func (u *fightUnit) gainHP(source *fightUnit, amount int64) int64 {
+	amount = min(u.effectiveHealing(trainingHeal(source, u, amount)), u.maxHP-u.hp)
 	u.hp += amount
 	if source != nil {
 		source.healing += amount
 	}
+	return amount
 }
 
 // fightRound is what the client is sent for one round.
 type fightRound struct {
-	skillOpening *skillOpening   // first round of a battle with a published skill
-	alive        []int64         // positions alive at the start (20002)
-	start        []proto.Message // what happens at the start: status ticks and their damage (20002)
-	plays        []proto.Message // the attacks (20004)
+	spriteBefore, spriteAfter []proto.Message
+	skillOpening              *skillOpening   // first round of a battle with a published skill
+	alive                     []int64         // positions alive at the start (20002)
+	start                     []proto.Message // what happens at the start: status ticks and their damage (20002)
+	plays                     []proto.Message // the attacks (20004)
 }
 
 func fightStatistics(sim *fightSim, objects []proto.Message) []proto.Message {
 	byPos := make(map[int64]fightUnit, len(sim.units))
 	for _, unit := range sim.units {
 		byPos[unit.pos] = unit
+		if unit.hallow != nil {
+			byPos[unit.hallow.source.pos] = unit.hallow.source
+		}
+	}
+	if sim.sprite != nil {
+		byPos[spiritPos] = sim.sprite.actor
 	}
 	groups := map[int64][]proto.Message{1: {}, 2: {}}
 	for _, object := range objects {
@@ -300,21 +339,35 @@ func (u *fightUnit) usable(sid int64, round int, hurtAllies bool) bool {
 		return s.Kind == "active" && round >= max(1, s.FirstRound) && (!used || round-last > s.Cooldown) && (s.IgnoreControl || !u.book.runtime.Held(u.bookIndex) && u.has("stun") == nil) && u.book.runtime.Useful(u.bookIndex, s)
 	}
 	r := u.nativeSkill(sid)
+	if r.attack.recoil {
+		return round >= 4 && round%4 == 0 && u.lastCast[sid] != round
+	}
 	if sid/10 == 77030 && !u.kingReady() {
 		return false
 	}
 	if r.Type != "active_skill" || r.Normal == 1 {
 		return false
 	}
-	if r.Side != 1 && r.Side != 2 && r.Side != 5 {
+	support := nativeSupportGroup(sid/10) && (!u.hasNativeTuning(sid) || followsSupportRule(sid))
+	if !support && r.Side != 1 && r.Side != 2 && r.Side != 5 {
 		return false // the other target kinds are not understood yet
 	}
 	_, priority := initiative.First[sid]
-	if r.pure() && !r.givesStatus() && !priority {
+	if !support && r.pure() && !r.givesStatus() && !priority && sid/10 != 53930 {
 		return false // only statuses the script cannot play
 	}
-	if r.Heal > 0 && r.Dmg == 0 && (!hurtAllies || u.atk*r.Heal/100 == 0) && !(sid/100 == 5043 && sid%100 >= 2) {
+	if !support && r.Heal > 0 && r.Dmg == 0 && (!hurtAllies || u.atk*r.Heal/100 == 0) && !(sid/100 == 5043 && sid%100 >= 2) {
 		return false // nobody to heal, or a heal of nothing
+	}
+	if support {
+		switch sid / 10 {
+		case 53510:
+			return round > 0 && round%4 != 0 && u.lastCast[sid] != round
+		case 26610, 24710:
+			if !hurtAllies {
+				return false
+			}
+		}
 	}
 	first := r.FireCD
 	if first < 1 {
@@ -371,6 +424,13 @@ func (u *fightUnit) normalSkill() int64 {
 	return 0
 }
 
+func (u *fightUnit) rank() int64 {
+	if u.formationCell > 0 {
+		return int64(u.formationCell-1) / 3
+	}
+	return previewRank(u.pos)
+}
+
 // pickTargets chooses the units a skill hits from the candidates (all alive).
 func pickTargets(cands []*fightUnit, r skillRule, rng *rand.Rand) []*fightUnit {
 	if len(cands) == 0 {
@@ -388,6 +448,8 @@ func pickTargets(cands []*fightUnit, r skillRule, rng *rand.Rand) []*fightUnit {
 	}
 	sorted := append([]*fightUnit(nil), cands...)
 	switch r.How {
+	case "rear":
+		sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].rank() > sorted[j].rank() })
 	case "random":
 		rng.Shuffle(len(sorted), func(i, j int) { sorted[i], sorted[j] = sorted[j], sorted[i] })
 	case "max_atk":
@@ -407,6 +469,7 @@ func pickTargets(cands []*fightUnit, r skillRule, rng *rand.Rand) []*fightUnit {
 
 // fightSim is the state while the script is made.
 type fightSim struct {
+	sprite      *campaignSprite
 	book        *authoredFight
 	orderLocked bool // the acting order for the current round has already been decided
 	units       []fightUnit
@@ -415,6 +478,7 @@ type fightSim struct {
 	nextBuff    int64
 	maxEnemy    int64
 	// realDamage turns off the campaign's floor on the heroes' damage (a boss fight counts the damage)
+	duel            bool
 	realDamage      bool
 	trainingPreview bool // include overkill in the JSON preview alongside the battle's actual HP change
 	previewBonuses  []previewDamageCondition
@@ -454,6 +518,10 @@ func sumPct(u *fightUnit, kind string) int64 {
 		if b.remain <= 0 {
 			continue
 		}
+		if b.spriteMods != nil {
+			n += b.spriteMods[kind]
+			continue
+		}
 		if b.kind == kind {
 			n += b.pct
 			continue
@@ -479,7 +547,7 @@ func atkOf(u *fightUnit) int64 {
 	if u.bookStats != nil {
 		return u.bookStats["atk"]
 	}
-	atk := u.atk * (1000 + 10*sumPct(u, "atk_up") + u.previewMods["~atk_up"]) / 1000
+	atk := (u.atk + sumPct(u, "atk_flat")) * (1000 + 10*sumPct(u, "atk_up") + u.previewMods["~atk_up"]) / 1000
 	for _, b := range u.buffs {
 		if b.kind == "atk_down" {
 			atk = atk * (100 - b.pct) / 100
@@ -493,14 +561,26 @@ func atkOf(u *fightUnit) int64 {
 
 // critOf and critRatioOf are the crit chance (per mille) and ratio with the
 // crit-up statuses; a percent of the client is ten per mille.
+func (u *fightUnit) hitBonus() int64 {
+	bonus := u.worn.attrs["hit_rate"] + u.hallowHit - 10*sumPct(u, "hit_down")
+	if u.hasBid(25001) {
+		bonus -= 100
+	}
+	return bonus
+}
+
+func (u *fightUnit) critBlocked() bool {
+	return u.previewMods["sealed"] > 0 || u.hasBid(22001) || u.hasBid(22003) || u.hasBid(33040)
+}
+
 func critOf(u *fightUnit) int64 {
 	if u.bookStats != nil {
 		return u.bookStats["crit"]
 	}
-	if u.previewMods["sealed"] > 0 {
+	if u.critBlocked() {
 		return 0
 	}
-	c := u.crit + 10*sumPct(u, "crit_up") + u.previewMods["~crit_up"]
+	c := u.crit + 10*(sumPct(u, "crit_up")-sumPct(u, "crit_down")) + u.previewMods["~crit_up"]
 	if c > 1000 {
 		c = 1000
 	}
@@ -592,7 +672,14 @@ func buffEntry(action int64, b *activeBuff, target int64, endRound int) proto.Me
 // addBuff gives a status to a unit when the chance comes up; it returns the
 // buff_list entry or nil. A status that does not stack only refreshes its rounds.
 func (f *fightSim) addBuff(caster, t *fightUnit, r buffRule) proto.Message {
+	if r.Kind == "speed_down" && t.worn.groups[70102] != 0 {
+		return nil
+	}
+	r = f.modifyActiveBuff(caster, r)
 	if t.hp <= 0 || r.Negative && (t.hasBid(19851) || t.hasBid(63040) || r.Kind == "stun" && (t.hasBid(78231) || t.hasBid(77741) || t.hasBid(77102) || hasStatusGroup(t, 162))) {
+		return nil
+	}
+	if r.Negative && familySkill(t, 91920) != 0 && (r.Kind == "stun" || strings.Contains(r.Name, "封印")) {
 		return nil
 	}
 	native, known := initiative.Buffs[r.Bid]
@@ -600,13 +687,28 @@ func (f *fightSim) addBuff(caster, t *fightUnit, r buffRule) proto.Message {
 	if known && native.Stats.Caster != 0 {
 		flat = speedOf(caster) * native.Stats.Caster / 1000
 	}
-	control := caster.guild.control - t.guild.resistControl
-	if r.Kind == "stun" && control != 0 {
+	control := caster.guild.control - t.guild.resistControl - 10*sumPct(t, "control_resist")
+	if !r.IgnoreControlRate && (r.Negative && t.effectResist != 0 || r.Kind == "stun" && control != 0) {
+		if r.Kind != "stun" {
+			control = 0
+		}
+		control -= t.effectResist
 		if f.rng.Int63n(1000) >= r.Chance*10+control {
 			return nil
 		}
 	} else if f.rng.Int63n(100) >= r.Chance {
 		return nil
+	}
+	if r.Negative && spriteControl(r.Kind, r.Bid) {
+		if block := t.has("sprite_control_block"); block != nil {
+			block.pct--
+			if block.pct == 0 {
+				t.dropBuff(block)
+				block.remain = 0
+				return buffEntry(2, block, t.pos, f.round)
+			}
+			return buffEntry(3, block, t.pos, f.round+block.remain)
+		}
 	}
 	rounds, end := r.Rounds, f.round+r.Rounds
 	firstSpeedRound := 0
@@ -629,6 +731,11 @@ func (f *fightSim) addBuff(caster, t *fightUnit, r buffRule) proto.Message {
 			if replace == nil || b.remain < replace.remain {
 				replace = b
 			}
+		}
+	}
+	if r.Negative && (r.Kind == "stun" || spriteControl(r.Kind, r.Bid)) {
+		if e := f.wornControlHeal(t); e != nil {
+			caster.wornHeals = append(caster.wornHeals, e)
 		}
 	}
 	if replace != nil && (!r.Stack || native.Cap > 0 && count >= native.Cap) {
@@ -684,6 +791,24 @@ func (f *fightSim) openingPassives() []proto.Message {
 	}
 	for i := range f.units {
 		u := &f.units[i]
+		if u.hp > 0 {
+			for _, sid := range u.skills {
+				if u.boundSkill(sid) != nil {
+					continue
+				}
+				switch {
+				case sid == 202301:
+					r := skillTable[sid]
+					shield := r.Buffs[0]
+					shield.Kind, shield.Pct, shield.Rounds = "hp_shield", u.maxHP*15/100, 2
+					cast(u, sid, r.Effects[0], shield, []*fightUnit{u})
+				case sid >= 505401 && sid <= 505404:
+					grade := min(sid%10, 3)
+					r := buffRule{Bid: 23100 + grade, Kind: "atk_down", Pct: 5 + 5*grade, Rounds: 2, Keep: true, Negative: true, Chance: 100}
+					cast(u, sid, skillTable[sid].Effects[0], r, f.alive(!u.ours))
+				}
+			}
+		}
 		id := u.openingMitigation
 		if id == 0 || u.hp <= 0 || u.boundSkill(id) != nil {
 			continue
@@ -726,7 +851,7 @@ func (f *fightSim) openingPassives() []proto.Message {
 			cast(ace, field, rule.Effects[0], rule.Buffs[0], f.alive(!side))
 		}
 	}
-	return plays
+	return f.wornOpeningShield(plays)
 }
 
 func isHeatField(id int64) bool { return id >= 151401 && id <= 151404 }
@@ -753,7 +878,7 @@ func (f *fightSim) startOfRound() []proto.Message {
 			}
 			before := u.hp
 			var minHP int64
-			if u.ours && !f.trainingPreview { // campaign heroes are never killed by a status
+			if u.ours && !f.trainingPreview && !f.duel { // campaign heroes are never killed by a status
 				minHP = 1
 			}
 			// Resolve damage before regeneration. Each status is credited for the HP it actually changes,
@@ -761,6 +886,12 @@ func (f *fightSim) startOfRound() []proto.Message {
 			for _, b := range u.buffs {
 				if b.kind == "dot" {
 					amount := b.casterAtk * b.pct / 100
+					if b.base == "flat" {
+						amount = b.pct
+					}
+					if b.base == "caster_maxhp" {
+						amount = b.casterMaxHP * b.pct / 100
+					}
 					if b.base == "target_maxhp" {
 						amount = min(u.maxHP*b.pct/100, 10*b.casterAtk)
 					}
@@ -777,7 +908,10 @@ func (f *fightSim) startOfRound() []proto.Message {
 					if b.base == "maxhp" {
 						base = b.casterMaxHP
 					}
-					u.gainHP(b.caster, min(max(0, base*b.pct/100), u.maxHP-u.hp))
+					if b.base == "target_maxhp" {
+						base = u.maxHP
+					}
+					u.gainHP(b.caster, base*b.pct/100)
 				}
 			}
 			var entries []proto.Message
@@ -787,6 +921,16 @@ func (f *fightSim) startOfRound() []proto.Message {
 				}
 				switch {
 				case u.hp <= 0 || (b.remain <= 0 && b.kind != "shield"):
+					if u.hp > minHP && b.kind == "sprite_delayed" {
+						u.loseHP(b.caster, min(u.hp-minHP, b.casterAtk*60/100))
+					}
+					if u.hp > 0 && b.kind == "soul_barrier" && b.bid != 19101 {
+						pct := int64(82)
+						if b.bid == 19103 {
+							pct = 98
+						}
+						u.gainHP(b.caster, b.casterAtk*pct/100)
+					}
 					b.remain = 0
 					entries = append(entries, buffEntry(2, b, u.pos, f.round))
 					u.dropBuff(b)
@@ -821,7 +965,7 @@ func (f *fightSim) targetsOf(u *fightUnit, r skillRule, foes, friends []*fightUn
 		}
 		var front []*fightUnit
 		for _, t := range candidates {
-			if previewRank(t.pos) <= 1 {
+			if t.rank() <= 1 {
 				front = append(front, t)
 			}
 		}
@@ -852,27 +996,54 @@ func (f *fightSim) worth(r skillRule, targets []*fightUnit) bool {
 			}
 		}
 		if r.Purge > 0 {
-			for _, b := range t.buffs {
-				if b.negative && !b.keep {
-					return true
-				}
+			if t.dispellableBuff(false) != nil || t.book != nil && t.book.runtime.HasDispellable(t.bookIndex, false) {
+				return true
 			}
 		}
 	}
 	return false
 }
 
-// purge removes up to n negative statuses of a unit, the newest first, and returns
-// their buff_list entries (action 2).
-func (f *fightSim) purge(t *fightUnit, n int) []proto.Message {
-	var out []proto.Message
-	for i := len(t.buffs) - 1; i >= 0 && n > 0; i-- {
-		if b := t.buffs[i]; b.negative && !b.keep {
-			b.remain = 0
-			out = append(out, buffEntry(2, b, t.pos, f.round))
-			t.buffs = append(t.buffs[:i], t.buffs[i+1:]...)
-			n--
+func (t *fightUnit) dispellableBuff(good bool) *activeBuff {
+	for _, b := range slices.Backward(t.buffs) {
+		if !b.keep && b.negative != good {
+			return b
 		}
+	}
+	return nil
+}
+
+func (t *fightUnit) dispelNative(good bool, count int) []*activeBuff {
+	var removed []*activeBuff
+	for i := len(t.buffs) - 1; i >= 0 && len(removed) < count; i-- {
+		b := t.buffs[i]
+		if !b.keep && b.negative != good {
+			b.remain = 0
+			removed = append(removed, b)
+			t.buffs = slices.Delete(t.buffs, i, i+1)
+		}
+	}
+	return removed
+}
+
+// purge removes up to n negative statuses and returns their buff_list entries (action 2).
+func (f *fightSim) purge(t *fightUnit, n int) []proto.Message {
+	return f.dispelStatuses(t, false, n)
+}
+
+func (f *fightSim) dispelStatuses(t *fightUnit, good bool, n int) []proto.Message {
+	var out []proto.Message
+	for _, b := range t.dispelNative(good, n) {
+		out = append(out, buffEntry(2, b, t.pos, f.round))
+	}
+	if left := n - len(out); left > 0 && t.book != nil && t.book.runtime.HasDispellable(t.bookIndex, good) {
+		r := t.book.runtime
+		r.Sync(t.bookIndex, t.hp, t.book.base(t))
+		for _, e := range r.Dispel(t.bookIndex, good, left) {
+			out = append(out, t.book.buff(f, t, e)...)
+		}
+		t.hp, t.bookStats = r.Values(t.bookIndex)
+		t.maxHP = t.bookStats["hp"]
 	}
 	return out
 }
@@ -884,7 +1055,25 @@ func (f *fightSim) act(u *fightUnit, order int) proto.Message {
 	if u.hp <= 0 {
 		return nil
 	}
-	return f.castSkill(u, u.pickSkill(f.round, f.injured(u.ours)), order)
+	if b := u.has("taunt"); b != nil && b.caster != nil && b.caster.hp > 0 {
+		id := u.normalSkill()
+		r := u.nativeSkill(id)
+		r.Side, r.How, r.N = 1, "front", 1
+		return f.castNativeSkill(u, id, r, order, []*fightUnit{b.caster}, nil, false)
+	}
+	if u.hasBid(28502) {
+		pool := append(f.alive(!u.ours), f.alive(u.ours)...)
+		id := u.normalSkill()
+		t := pool[f.rng.Intn(len(pool))]
+		r := u.nativeSkill(id)
+		r.Side, r.How, r.N = 1, "front", 1
+		return f.castNativeSkill(u, id, r, order, []*fightUnit{t}, nil, false)
+	}
+	p := f.castSkill(u, u.pickSkill(f.round, f.injured(u.ours)), order)
+	if p == nil && (u.has("stun") != nil || u.book != nil && u.book.runtime.Held(u.bookIndex)) {
+		f.accumulateCharge(u)
+	}
+	return p
 }
 
 func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
@@ -902,6 +1091,9 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 		}
 		u.lastCast[sid] = f.round
 		plays[0]["order"] = order
+		if f.duel {
+			plays[0]["effect_play"] = f.guildAfterCast(u, u.nativeSkill(sid), plays[0].Arr("effect_play"))
+		}
 		return plays[0]
 	}
 	if u.book != nil && u.book.runtime.Held(u.bookIndex) {
@@ -910,10 +1102,39 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 	return f.castNativeSkill(u, sid, u.nativeSkill(sid), order, foes, friends, true)
 }
 
-func (f *fightSim) castNativeSkill(u *fightUnit, sid int64, rule skillRule, order int, foes, friends []*fightUnit, allowNormalFallback bool) proto.Message {
+func (f *fightSim) castNativeSkill(u *fightUnit, sid int64, rule skillRule, order int, foes, friends []*fightUnit, allowNormalFallback bool) (play proto.Message) {
+	if f.duel && (u.duelTraining.skill != 0 || u.has("guild_backlash") != nil) {
+		defer func() {
+			if play != nil {
+				play["effect_play"] = f.guildAfterCast(u, rule, play.Arr("effect_play"))
+			}
+		}()
+	}
 	ignore, first := initiative.First[sid]
 	if u.has("stun") != nil && !ignore {
 		return nil
+	}
+	f.startActiveBuffs(u, sid, rule)
+	defer func() {
+		u.wornActive, u.longBuff = 0, false
+		if play == nil {
+			return
+		}
+		if len(u.wornHeals) > 0 {
+			hits := append(play.Arr("effect_play"), u.wornHeals...)
+			indexEffects(hits)
+			play["effect_play"] = hits
+			u.wornHeals = nil
+		}
+		if rule.Side == 1 && (rule.Dmg > 0 || rule.TargetHPPct > 0 || rule.Normal == 1 || rule.attack != (nativeAttackFormula{})) {
+			u.chargeBonus = 0
+		}
+	}()
+	if nativeSupportGroup(sid/10) && (!u.hasNativeTuning(sid) || followsSupportRule(sid)) {
+		return f.castNativeSupport(u, sid, rule, order, foes, friends)
+	}
+	if sid/10 == 53930 && !u.hasNativeTuning(sid) {
+		return f.odenSlash(u, sid, rule, order, foes)
 	}
 	targets := f.targetsOf(u, rule, foes, friends)
 	if allowNormalFallback && rule.pure() && !first && !(sid/100 == 5043 && sid%100 >= 2) && !f.worth(rule, targets) {
@@ -927,7 +1148,7 @@ func (f *fightSim) castNativeSkill(u *fightUnit, sid int64, rule skillRule, orde
 	}
 	eid := skillEffect(sid)
 	trueSlash := purgatorySlash(sid)
-	if len(rule.Effects) > 0 && (trueSlash || sid >= 536101 && sid <= 536104 || first) {
+	if len(rule.Effects) > 0 && (u.pos == spiritPos || trueSlash || sid >= 536101 && sid <= 536104 || first) {
 		// Soul Pocus uses a separate attack effect from the normal attack at every grade.
 		eid = rule.Effects[0]
 	}
@@ -940,35 +1161,57 @@ func (f *fightSim) castNativeSkill(u *fightUnit, sid int64, rule skillRule, orde
 		pct = 100
 	}
 	var effects []proto.Message
-	for _, t := range targets {
+	for hit := range nativeStrikes(u, targets, rule) {
+		t := hit.target
+		if t.hp <= 0 {
+			continue
+		}
+		execution := rule.attack.execution(u, hit)
 		var delta, crit, overkill int64
 		var buffList []proto.Message
+		missChance := t.dodgeRate + 10*sumPct(t, "dodge_up") - u.hitBonus()
+		if rule.Side == 1 && (pct > 0 || rule.TargetHPPct > 0) && missChance > 0 && f.rng.Int63n(1000) < missChance {
+			miss := roundStatusEffect(t, len(effects)+1, 0, nil)
+			miss["actor"], miss["skill_bid_of_effect"], miss["effect_bid"], miss["is_hit"] = u.pos, sid, eid, 0
+			effects = append(effects, miss)
+			continue
+		}
 		switch {
 		case rule.pure() || tuned && pct == 0 && rule.TargetHPPct == 0: // only statuses
+		case execution > 0:
+			delta = -execution
 		case rule.Heal > 0 && rule.Dmg == 0:
-			delta = atkOf(u) * pct / 100
+			delta = scaledCast(u, atkOf(u)*pct/100)
 			if f.preview != nil {
 				delta = f.preview.shift(t, delta, true, sid)
 			}
-			if missing := t.maxHP - t.hp; delta > missing {
-				delta = missing
-			}
-		case t.has("shield") != nil:
+
+		case t.has("shield") != nil && u.worn.groups[70100] == 0:
 			sh := t.has("shield")
 			t.dropBuff(sh) // the shield takes the hit: nothing is lost
 			sh.remain = 0
 			buffList = append(buffList, buffEntry(2, sh, t.pos, f.round))
 		default:
 			base := int64(1)
-			if u.ours || trueSlash || tuned || f.preview != nil && f.preview.arena != nil {
+			if f.duel || u.ours || trueSlash || tuned || f.preview != nil && f.preview.arena != nil {
 				base = atkOf(u)
-				if half := (f.maxEnemy + 1) / 2; base < half && !f.realDamage && !trueSlash && !tuned {
+				if half := ((f.maxEnemy + 1) / 2) * (1000 + u.formationAtk) / 1000; base < half && u.pos != spiritPos && !f.realDamage && !trueSlash && !tuned {
 					base = half
 				}
 			} else if d := t.maxHP / 40 * f.teamShare() / 5; d > base {
-				base = d
+				base = d * (1000 + u.formationAtk) / 1000
 			}
-			dmg := (base*pct/100 + t.maxHP*rule.TargetHPPct/100) * dealtPct(u) / 100
+			damageBase := base*pct/100 + t.maxHP*rule.TargetHPPct/100
+			if rule.attack != (nativeAttackFormula{}) {
+				damageBase = hit.amount
+			}
+			if rule.spriteDamage > 0 {
+				damageBase = rule.spriteDamage
+			}
+			dmg := scaledCast(u, damageBase) * dealtPct(u) / 100
+			if spriteMagic(rule) {
+				dmg = dmg * (100 + sumPct(u, "magic_up")) / 100
+			}
 			var penetration, bonusHPDamage int64
 			if f.preview != nil && sid/10 == 54530 {
 				penetration, bonusHPDamage = f.preview.piercingWille(u, t, sid)
@@ -981,22 +1224,35 @@ func (f *fightSim) castNativeSkill(u *fightUnit, sid int64, rule skillRule, orde
 				if f.preview.arena != nil {
 					f.preview.arena.as(f.preview.arena.byPos[t.pos], func() { def = f.preview.defenseAgainst(t) })
 				}
-				def = def * (100 - penetration) / 100
+				def = def * (100 - penetration) / 100 * (1000 - u.worn.rate(70031, 0)) / 1000
 				dmg = dmg * f.preview.defenseK / (f.preview.defenseK + def)
 			}
 			dmg += dmg * u.guild.damage / 1000
-			c := critOf(u) - t.guild.tenacity
+			c := critOf(u) - t.guild.tenacity - 10*sumPct(t, "tenacity") + rule.attack.critBonus
 			if f.preview != nil && u == f.preview.owner() {
 				c += 10 * f.preview.hitCrit(t, rule.Normal == 1)
 			}
-			if (c > 0 || f.preview != nil) && f.rng.Int63n(1000) < c {
+			if (c > 0 || f.preview != nil) && !u.critBlocked() && f.rng.Int63n(1000) < c {
 				crit = 1
 				dmg = dmg * critRatioOf(u) / 1000
 			}
+			dmg = f.trainingDamage(u, t, rule, dmg, crit != 0)
 			dmg += bonusHPDamage
 			if !trueSlash {
 				dmg = dmg * takenPct(t) / 100
-				dmg -= dmg * t.guild.resistDamage(rule) / 1000
+				dmg -= dmg * min(1000, t.guild.resistDamage(rule)+t.damageResist) / 1000
+				if (t.bonusDefense > 0 || t.has("def_down") != nil || u.worn.groups[70031] != 0) && f.preview == nil && !strings.Contains(rule.Description, "真实伤害") {
+					// Campaign damage already includes its baseline mitigation. Apply the incremental armor.
+					k := int64(600) // shipped skillbook defenseK
+					if t.publication != nil && t.publication.Config != nil && t.publication.Config.Rules.DefenseK > 0 {
+						k = t.publication.Config.Rules.DefenseK
+					}
+					effectiveDef := defenseOf(t) * (1000 - u.worn.rate(70031, 0)) / 1000
+					if rule.Sprite != nil {
+						effectiveDef = effectiveDef * (1000 - rule.Sprite.IgnoreDef) / 1000
+					}
+					dmg = dmg * (k + t.def - t.bonusDefense) / (k + effectiveDef)
+				}
 			}
 			if f.preview != nil && u == f.preview.owner() || f.preview == nil && len(f.previewBonuses) > 0 && u == &f.units[0] {
 				dmg = dmg * (100 + f.targetBonus(t, t.hp, t.maxHP, rule.Normal == 1)) / 100
@@ -1007,22 +1263,39 @@ func (f *fightSim) castNativeSkill(u *fightUnit, sid int64, rule skillRule, orde
 			if rule.AttackCap > 0 {
 				dmg = min(dmg, atkOf(u)*rule.AttackCap)
 			}
+			dmg, direct := f.shieldPierce(u, t, dmg)
+			if block := t.has("shield"); block != nil {
+				t.dropBuff(block)
+				block.remain = 0
+				buffList = append(buffList, buffEntry(2, block, t.pos, f.round))
+				dmg = 0
+			}
 			if f.preview != nil {
 				if f.preview.arena != nil {
 					dmg = f.preview.arena.defend(u, t, rule, dmg, trueSlash)
 				}
 				dmg = f.preview.absorb(t, f.preview.shift(t, dmg, false, sid))
 			}
+			if b := t.has("soul_barrier"); b != nil && (strings.Contains(rule.Description, "魔法") || strings.Contains(rule.Description, "法术") || strings.Contains(rule.Description, "法系")) {
+				dmg = dmg * (100 - b.pct) / 100
+			}
+			dmg = f.hallowDamage(u, t, dmg)
+			dmg = f.shareAttack(u, t, dmg, sid, &effects)
+			dmg, buffList = f.absorbNativeShield(t, dmg, buffList)
 			if t.book != nil {
 				dmg = t.book.runtime.Absorb(t.bookIndex, dmg)
 			}
+			dmg += direct
 			overkill = max(0, dmg-t.hp)
 			delta = -min(dmg, t.hp)
 		}
 		if delta < 0 {
 			t.loseHP(u, -delta)
+			if entry := f.guildHit(u, t); entry != nil {
+				buffList = append(buffList, entry)
+			}
 		} else if delta > 0 {
-			t.gainHP(u, delta)
+			delta = t.gainHP(u, activeTrainingHeal(u, t, delta))
 		}
 		for _, br := range rule.Buffs {
 			if br.Negative != (rule.Side == 1) || handledSpeedStatus(sid, br.Bid) {
@@ -1039,9 +1312,8 @@ func (f *fightSim) castNativeSkill(u *fightUnit, sid int64, rule skillRule, orde
 		if rule.Purge > 0 && rule.Side != 1 && f.rng.Int63n(100) < rule.PurgeChance {
 			buffList = append(buffList, f.purge(t, rule.Purge)...)
 		}
-		if t.hp <= 0 && f.preview == nil {
-			t.buffs = nil
-		}
+		buffList = f.nativeAttackExtras(t, rule, buffList)
+
 		effect := proto.Message{
 			"order": len(effects) + 1, "actor": u.pos, "target": t.pos, "effect_bid": eid, "is_hit": 1, "is_crit": crit,
 			"hp_changed": delta, "hp": t.hp, "is_dead": b2i(t.hp <= 0), "camp_restrain": 0,
@@ -1049,10 +1321,55 @@ func (f *fightSim) castNativeSkill(u *fightUnit, sid int64, rule skillRule, orde
 			"is_blind": 0, "skill_bid_of_effect": sid, "actor_hp_changed": 0, "actor_is_dead": 0, "aid_actor": 0,
 			"total_hurt": 0, "hurt_reward": []proto.Message{},
 		}
+		if delta < 0 {
+			effect["actor_hp_changed"] = f.lifeSteal(u, rule, -delta)
+		}
 		if f.trainingPreview && overkill > 0 {
 			effect["overkill"] = overkill
 		}
+		if rule.attack != (nativeAttackFormula{}) && len(rule.Effects) > 0 {
+			effect["effect_bid"] = rule.Effects[0]
+			if (hit.second || rule.attack.recoil) && len(rule.Effects) > 1 {
+				effect["effect_bid"] = rule.Effects[1]
+			}
+		}
 		effects = append(effects, effect)
+		if delta < 0 {
+			effects = f.wornHit(u, t, -delta, effects)
+			effects = f.afterSupportHit(u, t, sid, effects)
+		}
+		if t.hp <= 0 && f.preview == nil {
+			for _, b := range t.buffs {
+				if b.bid == 32111 {
+					t.noReviveThrough = max(t.noReviveThrough, f.round+b.remain-1)
+				}
+			}
+			t.buffs = nil
+		}
+		if rule.attack.soulMark && t.hp == 0 {
+			br := rule.Buffs[0]
+			br.Stack, br.Kind = true, "shield"
+			if entry := f.addBuff(u, u, br); entry != nil {
+				e := speedEffect(u, u, sid, []proto.Message{entry})
+				e["order"], e["effect_bid"] = len(effects)+1, rule.Effects[1]
+				effects = append(effects, e)
+			}
+		}
+	}
+	if rule.attack.recoil {
+		br := buffRule{Bid: 28210, Kind: "stun", Rounds: 1, Chance: 100, Negative: true}
+		if entry := f.addBuff(u, u, br); entry != nil {
+			// The caster has already acted. Count its recoil from its next turn.
+			for _, b := range u.buffs {
+				if b.id == entry.Int("id") {
+					b.firstSpeedRound = f.round + 1
+					break
+				}
+			}
+			e := speedEffect(u, u, sid, []proto.Message{entry})
+			e["order"], e["effect_bid"] = len(effects)+1, rule.Effects[len(rule.Effects)-1]
+			effects = append(effects, e)
+		}
 	}
 	if rule.CostPct > 0 {
 		cost := min(u.hp, u.maxHP*rule.CostPct/100)
@@ -1061,6 +1378,7 @@ func (f *fightSim) castNativeSkill(u *fightUnit, sid int64, rule skillRule, orde
 		e["hp_cost"], e["skill_bid_of_effect"], e["effect_bid"] = 1, sid, rule.Effects[1]
 		effects = append(effects, e)
 	}
+	effects = f.wornCleanse(u, sid, effects)
 	effects = f.afterSpeedAction(u, sid, effects)
 	return proto.Message{
 		"order": order, "actor": u.pos, "target": targets[0].pos, "skill_bid": sid, "talk_pos": 0, "talk_content": "",
@@ -1090,11 +1408,33 @@ func playFight(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRounds
 // playFightOpts: with realDamage the heroes hit for their own attack; otherwise they hit at least half of the
 // strongest monster's hp, which makes the campaign winnable (see act).
 func playFightOpts(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRounds int, realDamage bool) ([]fightRound, bool, *fightSim) {
-	f := &fightSim{units: append(append([]fightUnit(nil), team...), monsters...), rng: rng, teamSize: int64(len(team)), realDamage: realDamage}
+	return simulateFight(team, monsters, rng, maxRounds, realDamage, false)
+}
+
+// playDuel uses each formation's own attack on both sides of a competitive fight.
+func playDuel(team, opponents []fightUnit, rng *rand.Rand, maxRounds int) ([]fightRound, bool, *fightSim) {
+	return simulateFight(team, opponents, rng, maxRounds, true, true)
+}
+
+func simulateFight(team, monsters []fightUnit, rng *rand.Rand, maxRounds int, realDamage, duel bool) ([]fightRound, bool, *fightSim) {
+	f := &fightSim{units: append(append([]fightUnit(nil), team...), monsters...), rng: rng, teamSize: int64(len(team)), realDamage: realDamage, duel: duel}
+	if len(team) > 0 && team[0].sprite != nil {
+		sp := *team[0].sprite
+		sp.actor.lastCast = map[int64]int{}
+		f.sprite = &sp
+	}
+	applyCombatHalos(f.units)
 	for i := range f.units {
 		f.units[i].lastCast = map[int64]int{}
+		if b := f.units[i].hallow; b != nil {
+			copy := *b
+			f.units[i].hallow = &copy
+		}
+		if duel {
+			f.units[i].enableGuildDuel()
+		}
 	}
-	for _, m := range monsters {
+	for _, m := range f.units[len(team):] {
 		if m.maxHP > f.maxEnemy {
 			f.maxEnemy = m.maxHP
 		}
@@ -1119,18 +1459,37 @@ func playFightOpts(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRo
 		} else {
 			r.start = f.startOfRound()
 		}
+		r.start = f.wornSoulRound(r.start)
+		r.start = f.startTrainingRound(r.start)
 		r.start = f.roundSpeedPassives(r.start)
 		if f.book != nil {
 			f.syncBook()
 			r.start = appendBookPlays(r.start, f.bookPlays(f.book.runtime.StartRound(f.round)))
 		}
-		if len(f.alive(false)) == 0 { // a status killed the last monster
+		if len(f.alive(false)) == 0 || len(f.alive(true)) == 0 { // a status ended the battle
 			rounds = append(rounds, r)
 			break
 		}
 		for _, side := range []bool{true, false} {
 			for _, u := range f.alive(side) {
 				r.alive = append(r.alive, u.pos)
+			}
+		}
+		if f.sprite != nil {
+			r.spriteBefore = f.sprite.cooldowns()
+			if play := f.sprite.cast(f, len(r.plays)+2); play != nil {
+				r.plays = append(r.plays, play)
+				f.syncBook()
+			}
+			r.spriteAfter = f.sprite.cooldowns()
+		}
+		if f.round%3 == 0 {
+			for i := range f.units {
+				if b := f.units[i].hallow; b != nil {
+					if play := f.hallowPlay(b, len(r.plays)+2); play != nil {
+						r.plays = append(r.plays, play)
+					}
+				}
 			}
 		}
 		order := append(f.alive(true), f.alive(false)...)
@@ -1254,7 +1613,18 @@ func (f *FightService) fightSetup(role *store.Role, d store.Drama, auto int64, h
 	team, objects := ownFightSide(role, form.FormationType, form.Slots, lineup.byID)
 	for i := range team {
 		h := lineup.byID[objects[i+1].Int("object_id")]
+		training.applyHallow(&team[i])
 		team[i].addTraining(training.forHero(h))
+	}
+	if len(team) > 0 && training.sprite != nil && int64(role.Lev) >= elfinCfg.num("sprite_unlocked_lv") {
+		team[0].sprite = training.sprite
+		training.sprite.opening(objects[0])
+	}
+	if len(team) > 0 {
+		if b := newBattleHallow(training.hallow); b != nil {
+			team[0].hallow = b
+			objects = append(objects, b.object(training.hallow))
+		}
 	}
 	var foes []fightUnit
 	// the monsters of the dungeon that is being challenged
@@ -1311,7 +1681,8 @@ func sideUnits(ownerRID int64, ownerSrv string, slots []store.FormationSlot, for
 			continue
 		}
 		m := partnerMessage(h)
-		pos := battleCell(formType, sl.Pos) + shift
+		cell := battleCell(formType, sl.Pos)
+		pos := cell + shift
 		skills := []proto.Message{}
 		var sids []int64
 		unlocked, hasSlots := initiative.Slots[brachKey(info, int(m.Int("break_lev")))]
@@ -1323,8 +1694,14 @@ func sideUnits(ownerRID int64, ownerSrv string, slots []store.FormationSlot, for
 			sids = append(sids, id)
 			skills = append(skills, proto.Message{"skill_bid": id, "end_round": 0})
 		}
-		u := fightUnit{pos: pos, sex: int64(b2i(initiative.Male[h.BID])), baseSpeed: m.Int("speed"), level: m.Int("lev"), def: m.Int("def"), hp: m.Int("hp"), maxHP: m.Int("hp"), atk: m.Int("atk"), breakLev: m.Int("break_lev"),
+		u := fightUnit{pos: pos, formationCell: int(cell), sex: int64(b2i(initiative.Male[h.BID])), baseSpeed: m.Int("speed"), level: m.Int("lev"), def: m.Int("def"), hp: m.Int("hp"), maxHP: m.Int("hp"), atk: m.Int("atk"), breakLev: m.Int("break_lev"),
 			career: int64(info.Type), crit: m.Int("crit_rate") + baseCritRate, critRatio: m.Int("crit_ratio"), camp: int64(info.Camp), skills: sids, ours: ours, guild: guildCombatBonusOf(h), openingMitigation: mitigationSkill(h)}
+		u.worn = wornSkillsOf(h)
+		u.guild.tenacity += u.worn.attrs["tenacity"]
+		u.guild.control += u.worn.attrs["hit_magic"]
+		u.guild.resistControl += u.worn.attrs["dodge_magic"]
+		u.dodgeRate += u.worn.attrs["dodge_rate"]
+		u.duelTraining = guildDuelTrainingOf(h)
 		u.addTraining(skillSpeed(sids).plus(wornSpeed(h)))
 		units = append(units, u)
 		objects = append(objects, proto.Message{
@@ -1333,6 +1710,7 @@ func sideUnits(ownerRID int64, ownerSrv string, slots []store.FormationSlot, for
 			"object_name": info.Name, "object_type": 2, "owner_id": ownerRID, "owner_srv_id": ownerSrv, "pos": pos, "sex": 0, "skills": skills,
 			"sprites": []proto.Message{}, "star": h.Star,
 		})
+		units[len(units)-1].openingObject = objects[len(objects)-1]
 	}
 	return units, objects
 }
@@ -1437,19 +1815,27 @@ func (f *FightService) beginFight(s *gateway.Session, role *store.Role, intro pr
 }
 
 func roundStart(r fightRound, n int, combat int64) proto.Message {
+	cd := r.spriteBefore
+	if cd == nil {
+		cd = []proto.Message{{"cd_info": []proto.Message{}, "pos": spiritPos}}
+	}
 	return proto.Message{
 		"action_count": n + 1, "all_alive": posList(r.alive), "combat_type": combat, "countdown_time": 0,
-		"hallows_list": []proto.Message{{"group": 1, "val": n + 1}, {"group": 2, "val": n + 1}},
+		"hallows_list": []proto.Message{{"group": 1, "val": n%3 + 1}, {"group": 2, "val": n%3 + 1}},
 		"owner_id":     0, "owner_srv_id": "", "pos": 0, "round_buff": []proto.Message{}, "skill_plays": nonNil(r.start),
-		"sprite_cd_info": []proto.Message{{"cd_info": []proto.Message{}, "pos": spiritPos}},
+		"sprite_cd_info": cd,
 	}
 }
 
 // roundPlays is the 20004 of a round: the attacks.
 func roundPlays(r fightRound, n int, combat int64) proto.Message {
+	cd := r.spriteAfter
+	if cd == nil {
+		cd = []proto.Message{{"cd_info": []proto.Message{}, "pos": spiritPos}}
+	}
 	return proto.Message{
 		"action_count": n + 1, "combat_type": combat, "round_buff": []proto.Message{}, "skill_plays": r.plays,
-		"sprite_cd_info": []proto.Message{{"cd_info": []proto.Message{}, "pos": spiritPos}}, "star_list": []proto.Message{},
+		"sprite_cd_info": cd, "star_list": []proto.Message{},
 	}
 }
 

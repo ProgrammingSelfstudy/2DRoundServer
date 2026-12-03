@@ -3,6 +3,7 @@ package game
 import (
 	_ "embed"
 	"encoding/json"
+	"slices"
 	"sort"
 
 	"2droundserver/internal/proto"
@@ -17,7 +18,7 @@ type combatHalo struct {
 	ID        int64      `json:"id"`
 	Condition int64      `json:"condition"`
 	PosInfo   [][2]int64 `json:"pos_info"`
-	Attrs     [][]any    `json:"attrs"`
+	Attrs     []hwAttr   `json:"attrs"`
 }
 
 var combatHalos = func() []combatHalo {
@@ -96,5 +97,51 @@ func fillHalo(intro proto.Message) {
 	}
 	if objs, ok := intro["objects"].([]proto.Message); ok {
 		intro["halo_list"] = haloListOf(objs)
+	}
+}
+
+// Apply the active formations after assembling both rosters, including hired heroes.
+// Encounters with externally persisted boss HP keep their configured health pool.
+func applyCombatHalos(units []fightUnit) {
+	for _, side := range []bool{true, false} {
+		var camps []int64
+		for i := range units {
+			if units[i].ours == side {
+				camps = append(camps, units[i].camp)
+			}
+		}
+		attrs := map[string]int64{}
+		ids := campHalos(camps)
+		for _, halo := range combatHalos {
+			if !slices.Contains(ids, halo.ID) {
+				continue
+			}
+			for _, attr := range halo.Attrs {
+				attrs[attr.Key] += attr.Val
+			}
+		}
+		if len(attrs) == 0 {
+			continue
+		}
+		for i := range units {
+			u := &units[i]
+			if u.ours != side {
+				continue
+			}
+			if !u.fixedEncounterHP && attrs["hp_max_per"] != 0 {
+				u.maxHP += u.maxHP * attrs["hp_max_per"] / 1000
+				u.hp += u.hp * attrs["hp_max_per"] / 1000
+				if u.openingObject != nil {
+					u.openingObject["hp"], u.openingObject["hp_max"] = u.hp, u.maxHP
+				}
+			}
+			u.atk += u.atk * attrs["atk_per"] / 1000
+			u.formationAtk += attrs["atk_per"]
+			u.crit += attrs["crit_rate"]
+			u.guild.control += attrs["hit_magic"]
+			u.dodgeRate += attrs["dodge_rate"]
+			u.damageResist += attrs["res"]
+			u.guild.damage += attrs["dam"]
+		}
 	}
 }

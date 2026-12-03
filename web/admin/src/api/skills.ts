@@ -1,4 +1,5 @@
 import { api } from "@/auth/runtime";
+import type { PassiveResult } from "@/domain/skillPassiveReport";
 
 export type SkillKind = "normal" | "active" | "passive";
 export interface TargetGroup {
@@ -50,10 +51,13 @@ export interface Slot {
   first: number;
   cooldown: number;
   side: number;
+  splitDamage?: boolean;
+  overflowShield?: boolean;
   native?: NativeTuning;
   statusNames?: Record<number, string>;
 }
 export interface NativeTuning {
+  ruleVersion?: number;
   mode: "all" | "count" | "percent";
   order: string;
   count: number;
@@ -120,6 +124,7 @@ export interface Change {
   seed: number;
 }
 export interface Replay {
+  passives?: PassiveResult[] | null;
   name: string;
   targets: number[];
   sid: number;

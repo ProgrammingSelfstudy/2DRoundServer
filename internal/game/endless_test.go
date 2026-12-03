@@ -81,8 +81,8 @@ func TestEndlessRunFightsBuffsAndRewards(t *testing.T) {
 	if bd.Int("round") != 1 || len(bd.Arr("buff_list")) != 1 || bd.Arr("buff_list")[0].Int("id") != pick || bd.Int("rest_round") != 1 || bd.Int("max_reward_round") != 5 || bd.Int("type") != endOld {
 		t.Fatalf("23902: %v", bd)
 	}
-	// the buff lasts five rounds (the heal, group 3, one)
-	if want := int64(5); bd.Arr("buff_list")[0].Int("group_id") == endHealGroup && bd.Arr("buff_list")[0].Int("count") != 1 || bd.Arr("buff_list")[0].Int("group_id") != endHealGroup && bd.Arr("buff_list")[0].Int("count") != want {
+	chosen := bd.Arr("buff_list")[0]
+	if chosen.Int("count") != endlessBuff(endBuffHold{ID: pick, Group: chosen.Int("group_id")}).Round {
 		t.Fatalf("buff count: %v", bd)
 	}
 	if m := c.waitFor(20027); m.Int("combat_type") != combatEndless {

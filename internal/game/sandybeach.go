@@ -386,6 +386,7 @@ func RegisterSandybeach(r *gateway.Router, st *store.Store) {
 				hp = c.r.Left
 			}
 			unit, obj := monsterOf(def, 0)
+			unit.fixedEncounterHP = true
 			unit.hp, unit.maxHP = hp, maxHP
 			obj["hp"], obj["hp_max"], obj["object_name"] = hp, maxHP, boss.Name
 			rounds, _, sim := playFightOpts(team, []fightUnit{unit}, newRng(), maxFightRounds, true)

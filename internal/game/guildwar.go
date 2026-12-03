@@ -900,7 +900,7 @@ func (g *gwSvc) attack(s *gateway.Session, req proto.Message) error {
 		}
 		scaleFoes(foes, foeObjects, factor)
 		me.Used[c.role.RID]++
-		rounds, won, _ := playFightOpts(team, foes, g.rng(), maxFightRounds, true)
+		rounds, won, _ := playDuel(team, foes, g.rng(), maxFightRounds)
 		intro := proto.Message{
 			"combat_type": combatGuildWar, "formation": []proto.Message{{"group": 1, "formation_type": form.FormationType, "formation_lev": 1}, {"group": 2, "formation_type": oform, "formation_lev": 1}},
 			"objects": append(objects, foeObjects...), "is_auto": 0, "current_wave": 1, "total_wave": 1, "play_speed": 1,

@@ -1,9 +1,24 @@
 <template>
-  <section aria-label="全体技能清单">
-    <el-button link :icon="ArrowLeft" @click="router.push({ query: {} })">返回英雄列表</el-button>
-    <h2>全体技能清单</h2>
+  <section aria-label="按目标范围查技能">
+    <el-button
+      link
+      :icon="ArrowLeft"
+      @click="
+        router.push({
+          query: { heroSearch: route.query.heroSearch, heroCamp: route.query.heroCamp, heroPage: route.query.heroPage }
+        })
+      "
+      >返回英雄列表</el-button
+    >
+    <h2>按目标范围查技能</h2>
     <div class="filters">
-      <el-input v-model="search" clearable :prefix-icon="Search" placeholder="搜索英雄、技能或编号" aria-label="搜索群体技能" />
+      <el-input
+        v-model="search"
+        clearable
+        :prefix-icon="Search"
+        placeholder="搜索英雄、技能或编号"
+        aria-label="搜索目标范围列表"
+      />
       <el-select v-model="mode" aria-label="命中范围">
         <el-option label="全体" value="all" />
         <el-option label="限定范围内全体" value="area" /><el-option label="按人数比例" value="percent" /><el-option
@@ -192,6 +207,7 @@ function starLabel(stars: number[]) {
 function open(row: Scope) {
   void router.push({
     query: {
+      ...route.query,
       view: "scope",
       scope: mode.value,
       side: side.value || undefined,

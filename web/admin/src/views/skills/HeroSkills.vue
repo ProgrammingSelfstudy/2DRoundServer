@@ -1,13 +1,14 @@
 <template>
   <SkillScopeList v-if="!hero && route.query.view === 'scope'" :library="library" />
+  <SkillSourceList v-else-if="!hero && route.query.view === 'sources'" @back="backToHeroes" />
   <section v-else-if="!hero" aria-label="英雄列表">
     <div class="list-tools">
       <el-input
         v-model="query"
         clearable
         :prefix-icon="Search"
-        placeholder="搜索英雄名称或编号"
-        aria-label="搜索英雄"
+        placeholder="搜索英雄或技能名称、编号"
+        aria-label="搜索英雄或技能"
         class="search"
       />
       <el-select v-model="camp" aria-label="筛选阵营" class="camp-filter">
@@ -15,7 +16,8 @@
         <el-option v-for="(name, id) in camps" :key="id" :value="Number(id)" :label="name" />
       </el-select>
       <span class="count" aria-live="polite">{{ filtered.length }} 位英雄</span>
-      <el-button @click="router.push({ query: { view: 'scope' } })">全体技能清单</el-button>
+      <el-button @click="router.push({ query: { ...route.query, view: 'scope' } })">按目标范围查技能</el-button>
+      <el-button @click="router.push({ query: { ...route.query, view: 'sources' } })">其他技能来源</el-button>
       <slot name="templates" />
     </div>
     <table class="hero-table">
@@ -24,7 +26,7 @@
           <th>英雄</th>
           <th class="camp-col">阵营</th>
           <th class="star-col">初始星级</th>
-          <th>初始技能</th>
+          <th>{{ query.trim() ? "技能" : "初始技能" }}</th>
           <th><span class="sr-only">详情</span></th>
         </tr>
       </thead>
@@ -49,14 +51,17 @@
           <td>
             <div class="icon-strip">
               <button
-                v-for="id in row.stars[row.initialStar]"
+                v-for="id in visibleSkills(row)"
                 :key="id"
                 type="button"
                 :title="skillName(id)"
-                :aria-label="row.name + ' · ' + skillName(id)"
+                :aria-label="row.name + ' · ' + skillName(id) + ' · ' + id"
                 @click.stop="openHero(row, id)"
               >
                 <SkillThumbnail kind="skill" :index="iconIndex(id)" :columns="library.art.columns" :size="28" />
+                <span v-if="query.trim()" class="match-detail"
+                  >{{ skillName(id) }}<small>{{ id }} · {{ skillStar(row, id) }} 星</small></span
+                >
               </button>
             </div>
           </td>
@@ -66,14 +71,8 @@
         </tr>
       </tbody>
     </table>
-    <el-empty v-if="!rows.length" description="没有匹配的英雄"
-      ><el-button
-        @click="
-          query = '';
-          camp = 0;
-        "
-        >清除筛选</el-button
-      ></el-empty
+    <el-empty v-if="!rows.length" description="没有匹配的英雄或技能"
+      ><el-button @click="router.replace({ query: {} })">清除筛选</el-button></el-empty
     >
     <el-pagination
       v-if="filtered.length > pageSize"
@@ -86,7 +85,7 @@
   </section>
   <section v-else aria-label="英雄技能详情">
     <el-button link :icon="ArrowLeft" @click="backToHeroes">{{
-      route.query.view === "scope" ? "返回全体技能清单" : "返回英雄列表"
+      route.query.view === "scope" ? "返回目标范围列表" : "返回英雄列表"
     }}</el-button>
     <header class="hero-header">
       <SkillThumbnail kind="hero" :index="library.art.heroes.indexOf(hero.bid)" :columns="library.art.columns" :size="60" />
@@ -164,6 +163,8 @@ import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ArrowLeft, ArrowRight, EditPen, Search } from "@element-plus/icons-vue";
 import type { Library, SkillHero, SkillPresentation } from "@/api/skills";
+import { heroSkillGrades, searchHeroSkills } from "@/domain/heroSkillSearch";
+import SkillSourceList from "./SkillSourceList.vue";
 import SkillScopeList from "./SkillScopeList.vue";
 import SkillThumbnail from "./SkillThumbnail.vue";
 import SkillDisplayEditor from "./SkillDisplayEditor.vue";
@@ -176,10 +177,25 @@ const route = useRoute(),
   router = useRouter();
 const camps: Record<number, string> = { 1: "海贼新星", 2: "草帽联盟", 3: "强者", 4: "海军", 5: "五皇团", 7: "传奇" };
 const kinds = { normal: "普攻", active: "主动", passive: "被动" };
-const query = ref(""),
-  camp = ref(0),
-  page = ref(1),
-  editing = ref(false);
+const editing = ref(false);
+const query = computed({
+  get: () => String(route.query.heroSearch || ""),
+  set: (value: string) => {
+    void router.replace({ query: { ...route.query, heroSearch: value || undefined, heroPage: undefined } });
+  }
+});
+const camp = computed({
+  get: () => Number(route.query.heroCamp) || 0,
+  set: (value: number) => {
+    void router.replace({ query: { ...route.query, heroCamp: value || undefined, heroPage: undefined } });
+  }
+});
+const page = computed({
+  get: () => Math.max(1, Number(route.query.heroPage) || 1),
+  set: (value: number) => {
+    void router.replace({ query: { ...route.query, heroPage: value > 1 ? value : undefined } });
+  }
+});
 const pageSize = 12;
 const slots = computed(() => new Map(props.library.slots.map(s => [s.bid, s])));
 const rules = computed(() => new Map(props.library.skills.map(s => [s.id, s])));
@@ -193,12 +209,22 @@ const configured = computed(
       ].map(Number)
     )
 );
+const heroGrades = computed(() => heroSkillGrades(props.library.heroes));
+const matchedSkills = computed(() => searchHeroSkills(heroGrades.value, props.library.slots, skillName, query.value));
+function visibleSkills(h: SkillHero) {
+  return matchedSkills.value.get(h.bid) || h.stars[h.initialStar] || [];
+}
+function skillStar(h: SkillHero, id: number) {
+  return heroGrades.value.get(h.bid)?.get(id);
+}
 const filtered = computed(() => {
   const needle = query.value.trim().toLowerCase();
   const editedHeroes = new Set(Array.from(configured.value, id => slots.value.get(id)?.hero));
   return props.library.heroes
     .filter(
-      h => (!camp.value || h.camp === camp.value) && (h.name.toLowerCase().includes(needle) || String(h.bid).includes(needle))
+      h =>
+        (!camp.value || h.camp === camp.value) &&
+        (h.name.toLowerCase().includes(needle) || String(h.bid).includes(needle) || matchedSkills.value.has(h.bid))
     )
     .sort(
       (a, b) =>
@@ -206,9 +232,6 @@ const filtered = computed(() => {
     );
 });
 const rows = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
-watch([query, camp], () => {
-  page.value = 1;
-});
 const hero = computed(() => props.library.heroes.find(h => h.bid === Number(route.query.hero)));
 const grades = computed(() =>
   Object.keys(hero.value?.stars || {})
@@ -247,11 +270,15 @@ function iconIndex(id: number) {
   return props.library.art.icons.indexOf(props.library.presentation?.[id]?.icon || slots.value.get(id)?.icon || "");
 }
 function openHero(h: SkillHero, id?: number) {
-  void router.push({ query: { hero: h.bid, skill: id } });
+  const skill = id ?? matchedSkills.value.get(h.bid)?.[0];
+  void router.push({ query: { ...route.query, hero: h.bid, star: skill ? skillStar(h, skill) : undefined, skill } });
 }
 function backToHeroes() {
   void router.push({
-    query: route.query.view === "scope" ? { ...route.query, hero: undefined, star: undefined, skill: undefined } : {}
+    query:
+      route.query.view === "scope"
+        ? { ...route.query, hero: undefined, star: undefined, skill: undefined }
+        : { heroSearch: route.query.heroSearch, heroCamp: route.query.heroCamp, heroPage: route.query.heroPage }
   });
 }
 function chooseSkill(id: number) {
@@ -354,6 +381,10 @@ small {
 }
 .icon-strip button {
   display: inline-flex;
+}
+.match-detail {
+  margin: 0 6px;
+  font-size: 13px;
 }
 .arrow {
   text-align: right;

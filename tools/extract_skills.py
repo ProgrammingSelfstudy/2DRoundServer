@@ -14,11 +14,13 @@ usage: extract_skills.py LUA_DIR PARTNERS_JSON OUT_JSON [EXTRA_ID ...]
   LUA_DIR  .../outputs/lua-restored-paths/ePoCrKQkWA3vpiOwu2oNfOh02MOeNheW
 """
 import glob, json, re, sys
+from sprite_skill_rules import sprite_formula
 
 lua_dir, partners_json, out_json = sys.argv[1:4]
 extra = {int(x) for x in sys.argv[4:]}
 
-wanted = set(extra)
+wanted = set(extra) | {919001, 919101, 919201, 919401}  # Nian event bosses
+wanted.update(group * 10 + grade for group in [*range(2101, 2106), *range(2201, 2205), *range(2301, 2310), *range(2401, 2410)] for grade in range(1, 6))
 for p in json.load(open(partners_json, encoding="utf-8"))["partners"].values():
     for st in p["stars"].values():
         wanted.update(sk[1] for sk in st.get("skills", []))
@@ -150,6 +152,8 @@ for bid, r in sorted(rows.items()):
     heal = 0
     if side == 2:  # an ally skill that heals: "回复等同自身攻击117%的生命值", "回复其等同自身攻击力60%的生命"
         heal = pct(r"(?:回复|恢复)[^，。；]*?(?:等同)?自身攻击(?:力)?(\d+)%", des)
+    if bid // 10 == 25410:
+        heal = pct(r"大悟攻击力(\d+)%", des)
     n, how = 1, "front"
     if side in (2, 5):  # the own side (2) or the caster itself (5)
         m_max = re.search(r"攻击最高的(\d+)个己方", des)
@@ -187,6 +191,10 @@ for bid, r in sorted(rows.items()):
     # Some opening/triggered skills are tagged passive or self in the raw row.
     # These families describe their actual recipients and action explicitly.
     group = r[3]
+    if 2101 <= group <= 2105:
+        dmg = pct(r"攻击力(\d+)%", des)
+    if bid == 919101:
+        how, n = "all", 99
     if group == 55610:
         typ, side, how = "active_skill", 2, "max_atk"
         n = pct(r"攻击最高的(\d+)位队友", des) or 99
@@ -258,12 +266,19 @@ for bid, r in sorted(rows.items()):
         # the description may call the status by another name than the buff table does
         # ("出血" for 灼烧, "晕眩" for 眩晕): by name first, else the first "N%概率"
         m = re.search(r"(\d+)%(?:的)?概率[^，。；]*?【" + re.escape(v["name"]) + "】", des) or re.search(r"(\d+)%(?:的)?概率", des)
+        if group == 2105 and v["kind"] == "atk_down":
+            m = None  # the chance in this description only applies to poison
+        if group == 2102 and b == 22111:
+            v = dict(v, kind="def_down", pct=10)
         if group == 55610 and b in range(50650, 50655):
             v = dict(v, kind="shield")
         sk_buffs.append({"bid": b, "name": v["name"], "kind": v["kind"], "pct": v["pct"], "rounds": v["duration"],
                          "stack": v["stack"], "negative": v["negative"], "base": v["base"], "keep": v["keep"], "chance": int(m.group(1)) if m else 100})
-    out[bid] = {"buffs": sk_buffs, "name": name, "normal": int(is_normal), "type": typ, "cd": cd, "fire_cd": fire_cd,
+    out[bid] = {"buffs": sk_buffs, "name": name, "normal": int(is_normal) if typ != "passive_skill" else 0, "type": typ, "cd": cd, "fire_cd": fire_cd,
                 "side": side, "how": how, "n": n, "dmg": dmg, "heal": heal, "purge": purge, "purge_chance": purge_chance, "effects": r[13], "des": des}
+    formula = sprite_formula(bid, out[bid])
+    if formula:
+        out[bid]["sprite"] = formula
     if 541101 <= bid <= 541104:
         cap = bid - 541098
         out[bid].update(how="front", n=1, hp_cost_pct=15, attack_cap=cap, chase_kill=True,

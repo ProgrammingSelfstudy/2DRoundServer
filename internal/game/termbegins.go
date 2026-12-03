@@ -466,6 +466,7 @@ func (t *tbSvc) fightLevel(s *gateway.Session, _ proto.Message) error {
 			hp = c.r.Left
 		}
 		unit, obj := monsterOf(def, 0)
+		unit.fixedEncounterHP = true
 		unit.hp, unit.maxHP = hp, maxHP
 		obj["hp"], obj["hp_max"], obj["object_name"] = hp, maxHP, ch.Name
 		rounds, _, sim := playFightOpts(team, []fightUnit{unit}, newRng(), maxFightRounds, true)
@@ -662,6 +663,7 @@ func (t *tbSvc) fightBoss(s *gateway.Session, _ proto.Message) error {
 		}
 		hp := c.w.bossLeft()
 		unit, obj := monsterOf(def, 0)
+		unit.fixedEncounterHP = true
 		unit.hp, unit.maxHP = hp, hp
 		obj["hp"], obj["hp_max"], obj["object_name"] = hp, hp, c.cfg.Boss.Name
 		rounds, _, sim := playFightOpts(team, []fightUnit{unit}, newRng(), maxFightRounds, true)

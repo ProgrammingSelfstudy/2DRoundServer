@@ -365,7 +365,7 @@ func (c passiveCast) damage(t *fightUnit, n int64) {
 	}
 }
 func (c passiveCast) heal(t *fightUnit, n int64, revive bool) {
-	if t == nil || n <= 0 || t.hp == 0 && !revive || revive && (t.hp > 0 || t.previewMods["disableRevive"] > 0) {
+	if t == nil || n <= 0 || t.hp == 0 && !revive || revive && (t.hp > 0 || !c.f.canRevive(t)) {
 		return
 	}
 	n = n * max(0, 100+c.u.previewMods["cure"]) / 100 * max(0, 100+t.previewMods["recv"]) / 100
@@ -373,8 +373,7 @@ func (c passiveCast) heal(t *fightUnit, n int64, revive bool) {
 		n = c.shift(t, n, true, c.id)
 	}
 	old := t.hp
-	d := min(t.maxHP-t.hp, n)
-	t.gainHP(c.u, d)
+	d := t.gainHP(c.u, n)
 	c.effects(c.u, t, d, 0)
 	if d > 0 && !revive && c.id != 0 {
 		c.dispatch(passiveEvent{kind: "heal", target: t, amount: d, skill: c.id})
@@ -626,7 +625,7 @@ func (b *trainingBattle) dispatch(e passiveEvent) {
 	b.dispatchOwner(e)
 }
 func (b *trainingBattle) dispatchOwner(e passiveEvent) {
-	if len(b.plays) > 90 {
+	if len(b.plays) > 90 || b.owner().passivesBlocked() {
 		return
 	}
 	for _, id := range b.ids {

@@ -11,6 +11,47 @@ func (r *Runtime) SetHitBonus(bonus func(actor, target int, skill string, hp, ma
 	r.b.hitBonus = bonus
 }
 
+// NativeBuff identifies an existing game status removed by an authored effect.
+type NativeBuff struct{ ID, BID int64 }
+
+// NativeStatuses exposes one-hit shields and dispellable statuses held by the game.
+type NativeStatuses interface {
+	HealingReceived(source, target int, amount int64) int64
+	CanRevive(target int) bool
+	ConsumeShield(target int) *NativeBuff
+	AbsorbDamage(target int, damage int64) (int64, []NativeBuff)
+	BlocksPassives(target int) bool
+	HasDispellable(target int, good bool) bool
+	Dispel(target int, good bool, count int) []NativeBuff
+}
+
+func (r *Runtime) SetNativeStatuses(native NativeStatuses) { r.b.native = native }
+
+// RefreshBase applies native stat changes during a cast while preserving its in-flight HP.
+func (r *Runtime) RefreshBase(target int, base map[string]int64) {
+	r.b.units[target].Stats = base
+}
+
+func (r *Runtime) HasDispellable(target int, good bool) bool {
+	return r.b.units[target].hasDispellable(good)
+}
+
+func (r *Runtime) DispelNonControl(target int) []Event {
+	t := r.b.units[target]
+	for i := len(t.status) - 1; i >= 0; i-- {
+		a := t.status[i]
+		if !a.def.Good && !a.def.Control && a.def.Dispellable {
+			r.b.drop(t, a, "dispel")
+		}
+	}
+	return r.drain()
+}
+
+func (r *Runtime) Dispel(target int, good bool, count int) []Event {
+	r.b.dispel(r.b.units[target], good, count)
+	return r.drain()
+}
+
 type Combatant struct {
 	Team, Cell    int
 	Role, Element string
@@ -156,6 +197,8 @@ func (r *Runtime) NativeHit(actor, target int, critical, dead bool) []Event {
 	}
 	return r.drain()
 }
+func (r *Runtime) HasShield(i int) bool { return r.b.units[i].shield > 0 }
+
 func (r *Runtime) Absorb(i int, damage int64) int64 {
 	f := r.b.units[i]
 	return damage - f.absorb(damage)

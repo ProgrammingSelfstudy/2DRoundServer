@@ -12,11 +12,14 @@ func speedOf(u *fightUnit) int64 {
 	if u.bookStats != nil {
 		return u.bookStats["speed"]
 	}
-	total := speedBonus{Per: u.marineAura + 10*u.previewMods["speed_up"] + u.previewMods["~speed_up"]}
+	total := speedBonus{Flat: sumPct(u, "sprite_speed"), Per: u.agileSpeed + u.marineAura + 10*u.previewMods["speed_up"] + u.previewMods["~speed_up"]}
 	strongest := map[int64]*activeBuff{}
 	var fallbackSlow int64
 	for _, b := range u.buffs {
 		if b.remain <= 0 {
+			continue
+		}
+		if b.spriteMods["sprite_speed"] != 0 {
 			continue
 		}
 		n, ok := initiative.Buffs[b.bid]
@@ -75,6 +78,9 @@ func (f *fightSim) injured(side bool) bool {
 }
 
 func familySkill(u *fightUnit, group int64) int64 {
+	if u.passivesBlocked() {
+		return 0
+	}
 	for _, id := range u.skills {
 		if id/10 == group && u.boundSkill(id) == nil {
 			return id
@@ -198,6 +204,9 @@ func (f *fightSim) roundSpeedPassives(plays []proto.Message) []proto.Message {
 	for _, side := range []bool{true, false} {
 		friends := f.alive(side)
 		for _, u := range friends {
+			if u.passivesBlocked() {
+				continue
+			}
 			for _, sid := range u.skills {
 				refs := initiative.Refs[sid]
 				grade := sid % 10

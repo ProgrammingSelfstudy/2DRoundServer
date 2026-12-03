@@ -827,7 +827,7 @@ func (c *champSvc) fight(m *champMatch, a, b *champEntrant, rng *rand.Rand, now 
 	if err := attachSkillBook(c.st, au, h5); err != nil {
 		return false
 	}
-	rounds, won, sim := playFight(au, bu, rng, maxFightRounds)
+	rounds, won, sim := playDuel(au, bu, rng, maxFightRounds)
 	combat := int64(combatChampion)
 	if c.cross {
 		combat = combatCrossChampion

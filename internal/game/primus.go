@@ -241,7 +241,7 @@ func RegisterPrimus(r *gateway.Router, st *store.Store) {
 				return refuse("霸主已无法应战")
 			}
 			scaleFoes(foes, foeObjects, factor)
-			rounds, won, _ := playFightOpts(team, foes, newRng(), maxFightRounds, true)
+			rounds, won, _ := playDuel(team, foes, newRng(), maxFightRounds)
 			intro := proto.Message{
 				"combat_type": combatPrimus, "formation": []proto.Message{{"group": 1, "formation_type": form.FormationType, "formation_lev": 1}, {"group": 2, "formation_type": oform, "formation_lev": 1}},
 				"objects": append(objects, foeObjects...), "is_auto": 0, "current_wave": 1, "total_wave": 1, "play_speed": 1,

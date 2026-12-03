@@ -111,7 +111,7 @@ func monsterOf(m monsterDef, idx int) (fightUnit, proto.Message) {
 		"object_bid": m.Bid, "object_id": 0, "object_name": m.Name, "object_type": 3, "owner_id": 0, "owner_srv_id": "", "pos": pos,
 		"sex": 0, "skills": skills, "sprites": []proto.Message{}, "star": 0,
 	}
-	u := fightUnit{pos: pos, sex: int64(b2i(initiative.Male[head])), camp: m.Camp, career: m.Career, baseSpeed: speed, level: m.Lev, def: def, hp: hp, maxHP: hp, atk: atk, skills: sids}
+	u := fightUnit{openingObject: obj, pos: pos, sex: int64(b2i(initiative.Male[head])), camp: m.Camp, career: m.Career, baseSpeed: speed, level: m.Lev, def: def, hp: hp, maxHP: hp, atk: atk, skills: sids}
 	u.addTraining(skillSpeed(sids))
 	return u, obj
 }

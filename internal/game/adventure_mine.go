@@ -491,7 +491,7 @@ func (a *adv) mineAttack(s *gateway.Session, req proto.Message) error {
 			"extra_args": []proto.Message{{"param": f}, {"param": room}}, "string_ext_args": []proto.Message{}, "a_object_num": len(team), "actor_role_name": c.role.Name,
 			"target_role_name": opp.Name, "suppress": 0, "halo_list": []proto.Message{}, "hallows_list": []proto.Message{{"group": 1, "max": 3, "val": 0}, {"group": 2, "max": 3, "val": 0}},
 		}
-		rounds, won := buildFight(team, foes, newRng())
+		rounds, won, _ := playDuel(team, foes, newRng(), maxFightRounds)
 		if err := s.Send(20643, proto.Message{"code": 1, "msg": ""}); err != nil {
 			return err
 		}

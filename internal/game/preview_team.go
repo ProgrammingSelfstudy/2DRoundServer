@@ -307,6 +307,22 @@ func (a *teamArena) moves(m *teamMember) []teamMove {
 		} else if last, ok := m.progress.Last[id]; r.Normal != 1 && ok && round-last <= cd {
 			move.Reason = fmt.Sprintf("第%d回合可用", last+cd+1)
 		}
+		if m.u.boundSkill(id) == nil && !m.u.hasNativeTuning(id) {
+			switch id / 10 {
+			case 53540:
+				if round%4 != 0 {
+					move.Reason = fmt.Sprintf("第%d回合可用", round+4-round%4)
+				} else if m.progress.Last[id] != round {
+					move.Reason = ""
+				}
+			case 53510:
+				if round%4 == 0 {
+					move.Reason = fmt.Sprintf("第%d回合可用", round+1)
+				} else if m.progress.Last[id] != round {
+					move.Reason = ""
+				}
+			}
+		}
 		if id/10 == 77030 && m.u.boundSkill(id) == nil && a.countMark(m.u, "露娜利亚族") < 5 {
 			move.Reason = "需要5层露娜利亚族"
 		}

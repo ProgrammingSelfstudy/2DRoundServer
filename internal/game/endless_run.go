@@ -213,10 +213,10 @@ func (e *endSvc) chooseBuff(s *gateway.Session, req proto.Message) error {
 			if o.ID != pick {
 				continue
 			}
-			// the chosen buff lasts until the next choice (the heal, group 3, is a single use): capture, count 5 then 4, 3, 2, 1
-			lasts := endCfg.num("buffchoice_interval")
-			if o.Group == endHealGroup {
-				lasts = 1
+			cfg := endlessBuff(o)
+			lasts := cfg.Round
+			if lasts <= 0 {
+				return refuse("增益不存在")
 			}
 			st.Run.Buffs = []endBuffHold{{ID: pick, Group: o.Group, Count: lasts}}
 			st.Run.Choosing, st.Run.Opts, st.Run.Rest = false, nil, endCfg.num("buffchoice_interval")
@@ -247,7 +247,7 @@ func (e *endSvc) fightRound(s *gateway.Session, role *store.Role, st *endState) 
 	for _, f := range st.Form {
 		slots = append(slots, f)
 	}
-	pf, msg, err := planesFight(e.st, e.fights, role, e.pfHeroes(run), slots, st.FormType, endEnemyPower(own, run.Round), "试炼守卫", []proto.Message{{"param": run.Round}}, combatEndless, isH5RoleSession(s))
+	pf, msg, err := planesFightWithGuards(e.st, e.fights, role, e.pfHeroes(run), slots, st.FormType, endEnemyPower(own, run.Round), "试炼守卫", []proto.Message{{"param": run.Round}}, combatEndless, nil, isH5RoleSession(s), run.Buffs...)
 	if err != nil {
 		return err
 	}
@@ -339,7 +339,6 @@ func (e *endSvc) settle(s *gateway.Session, round int64, fighters []pfSlot, form
 
 const (
 	endOverExp, endOverGold = 3000, 2500 // paid for every round past the daily limit
-	endHealGroup            = 3          // the buff group that heals once
 )
 
 // finishRun ends the run: the fight was lost, everybody fell, or the role left.
@@ -589,4 +588,56 @@ func (e *endSvc) hire(s *gateway.Session, req proto.Message) error {
 		}
 		return s.Send(23909, proto.Message{"code": 1, "msg": "雇佣成功"})
 	})
+}
+
+func endlessBuff(b endBuffHold) endBuff {
+	for _, group := range endCfg.Buffs {
+		if entry, ok := group[strconv.FormatInt(b.ID, 10)]; ok && entry.GroupID == b.Group {
+			return entry
+		}
+	}
+	return endBuff{}
+}
+
+// Apply at fight construction to a fresh roster. Remaining health is committed by
+// settle, so replaying a pending round never stacks the one-use heal.
+func applyEndlessBuffs(team []fightUnit, buffs []endBuffHold) {
+	for _, b := range buffs {
+		if b.Count <= 0 {
+			continue
+		}
+		id := endlessBuff(b).SkillID
+		for i := range team {
+			u := &team[i]
+			switch id {
+			case 600001:
+				u.atk += u.atk / 10
+				u.formationAtk += 100
+			case 600011:
+				u.crit += 100
+			case 600021:
+				u.critRatio += 100
+			case 600031:
+				u.bonusDefense = u.def / 10
+				u.def += u.bonusDefense
+			case 600041:
+				u.guild.tenacity += 100
+			case 600051:
+				u.effectResist += 100
+			case 600061:
+				u.healReceived += 100
+			case 600081:
+				if u.hp > 0 {
+					u.hp = min(u.maxHP, u.hp+u.maxHP/10)
+					if u.openingObject != nil {
+						u.openingObject["hp"] = u.hp
+					}
+				}
+			case 600091:
+				u.speed += u.speed / 10
+			case 600101:
+				u.dodgeRate += 50
+			}
+		}
+	}
 }

@@ -1031,7 +1031,7 @@ func (a *amSvc) play(mine, theirs []atLive, rng *rand.Rand, h5 bool) (*amDuels, 
 		var rounds []fightRound
 		won := len(mu) > 0
 		if len(mu) > 0 && len(tu) > 0 {
-			rounds, won = buildFight(mu, tu, rng)
+			rounds, won, _ = playDuel(mu, tu, rng, maxFightRounds)
 		}
 		d := atDuel{Ret: 2, ARID: mine[i].RID, ASrv: mine[i].SrvID, BRID: theirs[i].RID, BSrv: theirs[i].SrvID, AOrder: int64(i + 1), BOrder: int64(i + 1),
 			APower: mine[i].Power, BPower: theirs[i].Power, AForm: mf, BForm: tf, AList: mine[i].Heroes, BList: theirs[i].Heroes}

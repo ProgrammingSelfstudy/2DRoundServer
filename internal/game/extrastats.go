@@ -22,6 +22,9 @@ func extraStats(p store.Partner) map[string]int64 {
 			out[key] += v
 		}
 	}
+	for key, value := range wornSkillsOf(p).attrs {
+		add(key, value)
+	}
 	for _, a := range p.Artifacts {
 		for _, x := range a.Attr {
 			add(artAttrKeys[x.ID], x.Val)

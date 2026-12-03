@@ -549,7 +549,7 @@ func (e *escSvc) duel(s *gateway.Session, role, foe *store.Role, req proto.Messa
 		"extra_args": []proto.Message{}, "string_ext_args": []proto.Message{}, "a_object_num": len(team), "actor_role_name": role.Name, "target_role_name": foe.Name,
 		"suppress": 0, "halo_list": []proto.Message{}, "hallows_list": []proto.Message{{"group": 1, "max": 3, "val": 0}, {"group": 2, "max": 3, "val": 0}},
 	}
-	rounds, won := buildFight(team, foes, rng)
+	rounds, won, _ := playDuel(team, foes, rng, maxFightRounds)
 	return "", e.fights.begin(s, role, combatEsc, intro, rounds, won, settle)
 }
 

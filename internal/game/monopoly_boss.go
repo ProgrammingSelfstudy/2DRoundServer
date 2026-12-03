@@ -240,6 +240,7 @@ func (m *monoSvc) fightBoss(s *gateway.Session, req proto.Message) error {
 		return refuse("Boss数据缺失")
 	}
 	unit, obj := monsterOf(*guildBossCfg.Bosses[0].Monster, 0)
+	unit.fixedEncounterHP = true
 	unit.hp, unit.maxHP = fightHP, fightHP
 	obj["hp"], obj["hp_max"] = fightHP, fightHP
 	rounds, _, sim := playFightOpts(team, []fightUnit{unit}, newRng(), maxFightRounds, true)

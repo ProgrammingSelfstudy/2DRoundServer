@@ -5,6 +5,7 @@ import "maps"
 // NativeTuning adjusts the main effect of one game skill grade. Its original
 // effect IDs, statuses, animations, passives and cooldown still belong to the game.
 type NativeTuning struct {
+	RuleVersion  int             `json:"ruleVersion,omitempty"`
 	Mode         string          `json:"mode"` // all, count, percent
 	Order        string          `json:"order"`
 	Count        int             `json:"count"`

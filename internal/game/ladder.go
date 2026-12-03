@@ -649,7 +649,7 @@ func (l *ladderSvc) challenge(s *gateway.Session, req proto.Message) error {
 		"extra_args": []proto.Message{}, "string_ext_args": []proto.Message{}, "a_object_num": len(team), "actor_role_name": role.Name, "target_role_name": foe.Name,
 		"suppress": 0, "halo_list": []proto.Message{}, "hallows_list": []proto.Message{{"group": 1, "max": 3, "val": 0}, {"group": 2, "max": 3, "val": 0}},
 	}
-	rounds, won, sim := playFight(team, foes, l.rng(), maxFightRounds)
+	rounds, won, sim := playDuel(team, foes, l.rng(), maxFightRounds)
 	if err := s.Send(24303, proto.Message{"code": 1, "msg": ""}); err != nil {
 		return err
 	}

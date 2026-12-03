@@ -223,6 +223,7 @@ func RegisterWhiteDay(r *gateway.Router, st *store.Store) {
 			return refuse("没有可以出战的英雄")
 		}
 		unit, obj := monsterOf(wdUnit(def.Boss), 0)
+		unit.fixedEncounterHP = true
 		unit.hp, unit.maxHP = wdBossHP, wdBossHP
 		obj["hp"], obj["hp_max"], obj["object_name"] = int64(wdBossHP), int64(wdBossHP), def.Title
 		rounds, _, sim := playFightOpts(team, []fightUnit{unit}, newRng(), maxFightRounds, true)

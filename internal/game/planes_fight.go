@@ -23,7 +23,7 @@ func planesFight(db *store.Store, fights *FightService, role *store.Role, roster
 }
 
 // When guards is nil, use the role's usual strongest heroes.
-func planesFightWithGuards(db *store.Store, fights *FightService, role *store.Role, roster []pfHero, slots []pfSlot, formType, power int64, foeName string, extra []proto.Message, combat int64, guards []store.Partner, h5 bool) (*planesFightPlan, string, error) {
+func planesFightWithGuards(db *store.Store, fights *FightService, role *store.Role, roster []pfHero, slots []pfSlot, formType, power int64, foeName string, extra []proto.Message, combat int64, guards []store.Partner, h5 bool, buffs ...endBuffHold) (*planesFightPlan, string, error) {
 	if formType == 0 {
 		formType = 1
 	}
@@ -82,6 +82,7 @@ func planesFightWithGuards(db *store.Store, fights *FightService, role *store.Ro
 			}
 		}
 	}
+	applyEndlessBuffs(team, buffs)
 	if guards == nil {
 		all, err := db.PartnersOf(role.RID)
 		if err != nil {

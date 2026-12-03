@@ -204,17 +204,16 @@ func PreviewSkill(lib *skillbook.Library, s skillbook.Skill, bid int64, count in
 // PreviewGameSkill resolves the selected game skill independently of a draft.
 // The in-game hero page sees the same publication as new battles.
 func PreviewGameSkill(lib *skillbook.Library, bid int64, usePublished bool, count int, seed int64, training PreviewTraining) (SkillReplay, error) {
-	lookup := bid
-	if isPreviewAsura(bid) {
-		lookup = bid - 10
+	slot, err := FindGameSkill(bid)
+	if anchor, ok := variantAnchor(bid); ok {
+		slot, err = anchor, nil
+		v := trainingVariants[bid]
+		slot.BID, slot.Name, slot.Description = bid, v.Name, v.Description
+		slot.First, slot.Cooldown, slot.Side = max(1, v.FireCD), v.CD, v.Side
+		slot.Native, slot.StatusNames = nativeDefaults(bid, v), nil
 	}
-	slot, err := FindGameSkill(lookup)
 	if err != nil {
 		return SkillReplay{}, err
-	}
-	if lookup != bid {
-		slot.BID = bid
-		slot.Name = "亡者戏（阿修罗形态）"
 	}
 	var s *skillbook.Skill
 	if !usePublished && training.Team != nil && lib.Bindings[bid] != "" {
@@ -271,6 +270,12 @@ func previewOnce(lib *skillbook.Library, slot GameSkillSlot, s *skillbook.Skill,
 		}
 	}
 	rule := nativeSkill(lib, slot.BID)
+	if v, ok := trainingVariants[slot.BID]; ok {
+		rule = v
+		if tuning, ok := lib.Native[slot.BID]; ok {
+			rule = applyNative(rule, tuning)
+		}
+	}
 	_, nativeTuned := lib.Native[slot.BID]
 	if training.TargetCount > 0 && (s != nil || !nativeTuned && !purgatorySlash(slot.BID)) {
 		if s != nil {
@@ -345,9 +350,14 @@ func previewOnce(lib *skillbook.Library, slot GameSkillSlot, s *skillbook.Skill,
 		f.units = append(f.units, unit)
 		objects = append(objects, proto.Message{"group": group, "pos": pos, "object_type": typ, "object_bid": hero, "star": star, "lev": 50, "hp": hp, "hp_max": trainingHP, "object_name": name, "extra_data": []proto.Message{}})
 	}
+	selfDeathDemo := s != nil && s.Kind == "passive" && s.Trigger != nil && s.Trigger.On == "onDeath" && s.Trigger.Who == "self" &&
+		!training.Interactive && training.Snapshot == "" && (training.Event == "" || training.Event == "cast")
 	casterHP := trainingHP
 	if heal {
 		casterHP = trainingHP * 7 / 10
+	}
+	if selfDeathDemo {
+		casterHP = 0
 	}
 	add(4, true, slot.Hero, slot.Star, []int64{slot.BID}, casterHP, slot.HeroName)
 	for i := 0; i < count; i++ {
@@ -412,7 +422,7 @@ func previewOnce(lib *skillbook.Library, slot GameSkillSlot, s *skillbook.Skill,
 	} else if f.units[0].previewMods["held"] > 0 || (slot.Kind == "passive" && training.Interactive) {
 	} else if s != nil {
 		name, descr = s.Name, lib.Describe(*s).Text
-		if f.units[0].hp > 0 && (count > 0 || !slices.ContainsFunc(s.Targets, func(g skillbook.Group) bool { return g.Side == "enemy" || g.Side == "attacker" || g.Side == "victim" })) {
+		if (f.units[0].hp > 0 || selfDeathDemo) && (count > 0 || !slices.ContainsFunc(s.Targets, func(g skillbook.Group) bool { return g.Side == "enemy" || g.Side == "attacker" || g.Side == "victim" })) {
 			enemy := 0
 			if count > 0 {
 				enemy = 1

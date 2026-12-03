@@ -1022,7 +1022,9 @@ func ymFight(s *gateway.Session, st *store.Store, fights *FightService, c *ymCtx
 	case ymEvtGold:
 		def, hp = ymCfg.Units.Gold, ymBossHP
 	}
+	def.Skills = ymEvt(t.Evt).Skills
 	unit, obj := monsterOf(def, 0)
+	unit.fixedEncounterHP = true
 	unit.hp, unit.maxHP = hp, hp
 	obj["hp"], obj["hp_max"], obj["object_name"] = hp, hp, name
 	rounds, _, sim := playFightOpts(team, []fightUnit{unit}, newRng(), maxFightRounds, true)

@@ -489,7 +489,7 @@ func (e *eliteSvc) fight(s *gateway.Session, _ proto.Message) error {
 		"extra_args": []proto.Message{}, "string_ext_args": []proto.Message{}, "a_object_num": len(team), "actor_role_name": role.Name, "target_role_name": opp.Name,
 		"suppress": 0, "halo_list": []proto.Message{}, "hallows_list": []proto.Message{{"group": 1, "max": 3, "val": 0}, {"group": 2, "max": 3, "val": 0}},
 	}
-	rounds, won, sim := playFight(team, foes, e.rng(), maxFightRounds)
+	rounds, won, sim := playDuel(team, foes, e.rng(), maxFightRounds)
 	if err := s.Send(24903, proto.Message{"code": 1, "msg": ""}); err != nil {
 		return err
 	}

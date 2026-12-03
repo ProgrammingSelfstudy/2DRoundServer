@@ -27,7 +27,7 @@
       </el-select>
     </el-form-item>
     <template v-if="slot.side === 1">
-      <el-form-item label="基础伤害 · 自身攻击力">
+      <el-form-item :label="slot.splitDamage ? '分摊前总伤害 · 自身攻击力' : '基础伤害 · 自身攻击力'">
         <el-input-number v-model="value.damage" :min="0" :max="10000" :precision="0" aria-label="基础伤害倍率" /><span>%</span>
       </el-form-item>
       <el-form-item label="额外伤害 · 目标最大生命值">
@@ -39,6 +39,7 @@
     <el-form-item v-else label="基础治疗 · 自身攻击力">
       <el-input-number v-model="value.heal" :min="0" :max="10000" :precision="0" aria-label="基础治疗倍率" /><span>%</span>
     </el-form-item>
+    <small v-if="slot.overflowShield">溢出治疗转为等量护盾，持续 2 回合。</small>
     <template v-if="value.statusChance">
       <el-form-item v-for="(_, id) in value.statusChance" :key="id" :label="(slot.statusNames?.[id] || id) + ' · 附加概率'">
         <el-input-number
@@ -51,7 +52,7 @@
       </el-form-item>
     </template>
     <template v-if="slot.native?.cap">
-      <el-form-item label="每次施放消耗 · 自身最大生命值">
+      <el-form-item v-if="slot.native?.cost" label="每次施放消耗 · 自身最大生命值">
         <el-input-number v-model="value.cost" :min="0" :max="100" :precision="0" aria-label="施放耗血比例" /><span>%</span>
       </el-form-item>
       <el-form-item label="单次伤害上限 · 自身攻击力">
@@ -73,6 +74,7 @@ const orders = {
   random: "随机",
   max_atk: "攻击最高优先",
   min_hp: "生命比例最低优先",
+  rear: "后排优先",
   front_middle: "仅前中排，前排优先"
 };
 function clearChase() {

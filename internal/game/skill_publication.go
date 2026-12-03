@@ -16,19 +16,21 @@ import (
 
 // GameSkillSlot identifies an existing skill grade and its real hero animation.
 type GameSkillSlot struct {
-	BID         int64                   `json:"bid"`
-	Name        string                  `json:"name"`
-	Kind        string                  `json:"kind"`
-	Hero        int64                   `json:"hero"`
-	Star        int                     `json:"star"`
-	HeroName    string                  `json:"heroName"`
-	Icon        string                  `json:"icon"`
-	Description string                  `json:"description"`
-	First       int                     `json:"first"`
-	Cooldown    int                     `json:"cooldown"`
-	Side        int                     `json:"side"`
-	StatusNames map[int64]string        `json:"statusNames,omitempty"`
-	Native      *skillbook.NativeTuning `json:"native,omitempty"`
+	BID            int64                   `json:"bid"`
+	Name           string                  `json:"name"`
+	Kind           string                  `json:"kind"`
+	Hero           int64                   `json:"hero"`
+	Star           int                     `json:"star"`
+	HeroName       string                  `json:"heroName"`
+	Icon           string                  `json:"icon"`
+	Description    string                  `json:"description"`
+	First          int                     `json:"first"`
+	Cooldown       int                     `json:"cooldown"`
+	Side           int                     `json:"side"`
+	StatusNames    map[int64]string        `json:"statusNames,omitempty"`
+	SplitDamage    bool                    `json:"splitDamage,omitempty"`
+	OverflowShield bool                    `json:"overflowShield,omitempty"`
+	Native         *skillbook.NativeTuning `json:"native,omitempty"`
 }
 
 // Hero and skill tables are read-only after startup.
@@ -56,6 +58,7 @@ var GameSkillSlots = sync.OnceValue(func() []GameSkillSlot {
 				} else if rule.Type == "active_skill" {
 					kind = "active"
 				}
+				rule = resolvedNative(bid)
 				defaults := nativeDefaults(bid, rule)
 				var names map[int64]string
 				if defaults != nil && len(defaults.StatusChance) != 0 {
@@ -66,8 +69,12 @@ var GameSkillSlots = sync.OnceValue(func() []GameSkillSlot {
 						}
 					}
 				}
+				icon := skillArt().Defaults[bid]
+				if kind == "normal" && !KnownSkillIcon(icon) {
+					icon = "20000" // shared normal-attack artwork in the packaged atlas
+				}
 				byID[bid] = GameSkillSlot{BID: bid, Name: rule.Name, Kind: kind, Hero: hero, Star: n, HeroName: info.Name,
-					Icon: skillArt().Defaults[bid], Description: rule.Description, First: max(1, rule.FireCD), Cooldown: rule.CD, Side: rule.Side, Native: defaults, StatusNames: names}
+					Icon: icon, Description: rule.Description, First: max(1, rule.FireCD), Cooldown: rule.CD, Side: rule.Side, Native: defaults, SplitDamage: rule.attack.split, OverflowShield: supportHeals[bid].overflow, StatusNames: names}
 			}
 		}
 	}
@@ -120,6 +127,7 @@ type authoredFight struct {
 	byBID     map[int64]*skillbook.Skill
 	baseHP    []int64
 	instances map[[2]int64]int64
+	byPos     map[int64]int
 }
 
 func (f *fightSim) useSkillBook(lib *skillbook.Library) {
@@ -138,7 +146,7 @@ func (f *fightSim) useSkillBook(lib *skillbook.Library) {
 	if !active {
 		return
 	}
-	a := &authoredFight{library: lib, ids: map[string]int64{}, byBID: map[int64]*skillbook.Skill{}, instances: map[[2]int64]int64{}}
+	a := &authoredFight{library: lib, ids: map[string]int64{}, byBID: map[int64]*skillbook.Skill{}, instances: map[[2]int64]int64{}, byPos: make(map[int64]int, len(f.units))}
 	for bid, id := range lib.Bindings {
 		a.ids[id] = bid
 		a.byBID[bid] = lib.Find(id)
@@ -148,6 +156,7 @@ func (f *fightSim) useSkillBook(lib *skillbook.Library) {
 		u := &f.units[i]
 		a.baseHP = append(a.baseHP, u.maxHP)
 		u.bookIndex = i
+		a.byPos[u.pos] = i
 		u.book = a
 		var skills []string
 		for _, bid := range u.skills {
@@ -159,6 +168,9 @@ func (f *fightSim) useSkillBook(lib *skillbook.Library) {
 		if !u.ours {
 			side = 1
 			cell -= 9
+		}
+		if u.formationCell != 0 {
+			cell = u.formationCell
 		}
 		cell = max(1, min(9, cell))
 		role := map[int64]string{2: "mage", 3: "fighter", 4: "tank", 5: "support"}[u.career]
@@ -175,7 +187,36 @@ func (f *fightSim) useSkillBook(lib *skillbook.Library) {
 	}
 	a.runtime = skillbook.NewRuntime(lib, roster, runtimeSeed)
 	f.book = a
+	a.runtime.SetNativeStatuses(f)
 	f.pullBook()
+}
+
+func (f *fightSim) ConsumeShield(target int) *skillbook.NativeBuff {
+	t := &f.units[target]
+	shield := t.has("shield")
+	if shield == nil {
+		return nil
+	}
+	t.dropBuff(shield)
+	shield.remain = 0
+	f.book.runtime.RefreshBase(target, f.book.base(t))
+	return &skillbook.NativeBuff{ID: shield.id, BID: shield.bid}
+}
+
+func (f *fightSim) HasDispellable(target int, good bool) bool {
+	return f.units[target].dispellableBuff(good) != nil
+}
+
+func (f *fightSim) Dispel(target int, good bool, count int) []skillbook.NativeBuff {
+	t := &f.units[target]
+	var removed []skillbook.NativeBuff
+	for _, b := range t.dispelNative(good, count) {
+		removed = append(removed, skillbook.NativeBuff{ID: b.id, BID: b.bid})
+	}
+	if len(removed) > 0 {
+		f.book.runtime.RefreshBase(target, f.book.base(t))
+	}
+	return removed
 }
 
 // The opening carries the same names and initial health used to compute this
@@ -237,6 +278,18 @@ func (a *authoredFight) base(u *fightUnit) map[string]int64 {
 	old := u.bookStats
 	u.bookStats = nil
 	stats := map[string]int64{"hp": a.baseHP[u.bookIndex], "atk": atkOf(u), "def": defenseOf(u), "speed": speedOf(u), "hit": 1000, "crit": critOf(u), "critDmg": max(1000, critRatioOf(u)), "dmgUp": max(0, (dealtPct(u)-100)*10), "dmgDown": max(0, (100-takenPct(u))*10)}
+	stats["hit"] += u.hitBonus()
+	if u.critBlocked() {
+		stats["critBlocked"] = 1
+	}
+	stats["dodge"] = u.dodgeRate
+	stats["nativeDamageBonus"] = u.guild.damage
+	stats["nativeDamageResist"] = u.damageResist
+	stats["tenacity"] = u.guild.tenacity + 10*sumPct(u, "tenacity")
+	stats["effectResist"] = u.effectResist
+	if familySkill(u, 91920) != 0 {
+		stats["controlImmune"] = 1
+	}
 	u.bookStats = old
 	return stats
 }
@@ -325,8 +378,12 @@ func (f *fightSim) bookPlays(events []skillbook.Event) []proto.Message {
 		}
 		t := &f.units[e.Target]
 		caster := t
-		if e.Actor >= 0 {
+		knownActor := e.Actor >= 0 && e.Actor < len(f.units)
+		if knownActor {
 			caster = &f.units[e.Actor]
+		}
+		if (e.Type == "dot" || e.Type == "hot") && p != nil && (p.Int("actor") != caster.pos || root != f.book.ids[e.Skill]) {
+			flush()
 		}
 		if e.Type == "death" {
 			continue
@@ -337,12 +394,12 @@ func (f *fightSim) bookPlays(events []skillbook.Event) []proto.Message {
 		case "damage", "dot":
 			delta = -e.Amount
 			t.taken += e.Amount
-			if e.Actor >= 0 && caster.ours != t.ours {
+			if knownActor && caster.ours != t.ours {
 				caster.damage += e.Amount
 			}
 		case "heal", "hot", "revive":
 			delta = e.Amount
-			if e.Actor >= 0 {
+			if knownActor {
 				caster.healing += e.Amount
 			}
 		case "status", "dispel", "expire":
@@ -351,11 +408,14 @@ func (f *fightSim) bookPlays(events []skillbook.Event) []proto.Message {
 		default:
 			continue
 		}
+		for _, b := range e.RemovedNative {
+			entries = append(entries, buffEntry(2, &activeBuff{id: b.ID, bid: b.BID}, t.pos, f.round))
+		}
 		if p == nil {
 			root = f.book.ids[e.Skill]
 			p = proto.Message{"actor": caster.pos, "skill_bid": root}
 		}
-		if len(entries) > 0 {
+		if len(entries) > 0 && e.Type != "damage" {
 			merged := false
 			for i := len(effects) - 1; i >= 0; i-- {
 				previous := effects[i]
@@ -406,13 +466,20 @@ func (f *fightSim) authoredReactions(actor *fightUnit, play proto.Message) []pro
 		if effect.Int("hp_changed") >= 0 || effect.Int("is_hit") == 0 || effect.Int("hp_cost") != 0 {
 			continue
 		}
-		for i := range f.units {
-			if f.units[i].pos == effect.Int("target") {
-				events := f.book.runtime.NativeHit(actor.bookIndex, i, effect.Int("is_crit") != 0, effect.Int("is_dead") != 0)
-				extra = append(extra, f.bookPlays(events)...)
-				break
+		target, ok := f.book.byPos[effect.Int("target")]
+		if !ok {
+			continue
+		}
+		// A reflected hit or counter can have a different caster from the root action.
+		source := actor.bookIndex
+		if _, present := effect["actor"]; present {
+			source, ok = f.book.byPos[effect.Int("actor")]
+			if !ok {
+				continue
 			}
 		}
+		events := f.book.runtime.NativeHit(source, target, effect.Int("is_crit") != 0, effect.Int("is_dead") != 0)
+		extra = append(extra, f.bookPlays(events)...)
 	}
 	return extra
 }

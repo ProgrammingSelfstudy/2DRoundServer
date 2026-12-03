@@ -1022,7 +1022,7 @@ func (c *caSvc) play(cx *caCtx, mine, theirs []caTeamData, foe caOpp, rng *rand.
 			ret = 2
 		default:
 			var won bool
-			rounds, won, sim = playFight(mu, tu, rng, maxFightRounds)
+			rounds, won, sim = playDuel(mu, tu, rng, maxFightRounds)
 			ret = 2
 			if won {
 				ret = 1

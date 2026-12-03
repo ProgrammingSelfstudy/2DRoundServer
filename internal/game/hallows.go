@@ -87,6 +87,8 @@ type hwCombatAttr struct {
 }
 
 type hwConf struct {
+	Base          []struct{ Name string }
+	Combat        map[int64]hallowRule
 	SkillAttr     [][]hwCombatAttr           `json:"skill_attr"`
 	Const         map[string]json.RawMessage `json:"const"`
 	RefineOpenLev int64                      `json:"refine_open_lev"`
@@ -123,7 +125,7 @@ func hwSortedIDs(m map[string]hwTask) []int64 {
 
 var hallowsCfg = func() *hwConf {
 	c := &hwConf{}
-	if err := json.Unmarshal(hallowsJSON, c); err != nil || len(c.Info) != hallowsCount*24 || len(c.Refine) != hallowsCount || len(c.Tasks) != 20 || len(c.Magic) == 0 {
+	if err := json.Unmarshal(hallowsJSON, c); err != nil || len(c.Combat) != hallowsCount*12 || len(c.Base) != hallowsCount || len(c.Info) != hallowsCount*24 || len(c.Refine) != hallowsCount || len(c.Tasks) != 20 || len(c.Magic) == 0 {
 		panic("game: bad hallows.json")
 	}
 	c.taskIDs, c.magicTaskIDs = hwSortedIDs(c.Tasks), hwSortedIDs(c.MagicTasks)

@@ -22,16 +22,16 @@ def item_columns(row):
     start, depth = 1, 0
     columns = []
     for token in TOKEN.finditer(row):
-        match token[0]:
-            case "{":
-                depth += 1
-            case "}":
-                depth -= 1
-                if depth == 0:
-                    columns.append(row[start:token.start()].strip())
-            case "," if depth == 1:
+        tok = token[0]
+        if tok == "{":
+            depth += 1
+        elif tok == "}":
+            depth -= 1
+            if depth == 0:
                 columns.append(row[start:token.start()].strip())
-                start = token.end()
+        elif tok == "," and depth == 1:
+            columns.append(row[start:token.start()].strip())
+            start = token.end()
     return columns
 
 

@@ -104,8 +104,10 @@ func (s *Server) orderOwner(w http.ResponseWriter, r *http.Request, role *store.
 	}
 	defer s.admission.leave()
 	if bcrypt.CompareHashAndPassword([]byte(acc.PasswordHash), []byte(pass)) != nil {
+		s.admission.recordFailure(r, acc.Platform, acc.Account)
 		http.Error(w, "账号验证失败", 403)
 		return false
 	}
+	s.admission.clearFailures(r, acc.Platform, acc.Account)
 	return true
 }

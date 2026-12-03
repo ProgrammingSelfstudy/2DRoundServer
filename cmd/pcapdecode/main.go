@@ -149,6 +149,9 @@ func readPcapng(b []byte) ([]packet, error) {
 		body := b[off+8 : off+total-4]
 		switch typ {
 		case 1: // interface description
+			if len(body) < 8 {
+				break
+			}
 			it := iface{link: uint32(bo.Uint16(body)), resol: time.Microsecond}
 			for o := 8; o+4 <= len(body); { // options
 				code, l := bo.Uint16(body[o:]), int(bo.Uint16(body[o+2:]))

@@ -72,8 +72,8 @@ func (s *Store) SavePartnerChange(rid, partnerID int64) (*Partner, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := tx.Exec(`INSERT INTO partners(rid,bid,lev,star,break_lev,created_at)
-		SELECT rid,?,lev,star,break_lev,created_at FROM partners WHERE partner_id=? AND rid=?`, newBID, partnerID, rid)
+	res, err := tx.Exec(`INSERT INTO partners(rid,bid,lev,star,break_lev,locked,created_at)
+		SELECT rid,?,lev,star,break_lev,locked,created_at FROM partners WHERE partner_id=? AND rid=?`, newBID, partnerID, rid)
 	if err != nil {
 		return nil, err
 	}
@@ -81,10 +81,7 @@ func (s *Store) SavePartnerChange(rid, partnerID int64) (*Partner, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(`UPDATE hero_equips SET partner_id=? WHERE partner_id=?`, newID, partnerID); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(`UPDATE formation_slots SET partner_id=? WHERE rid=? AND partner_id=?`, newID, rid, partnerID); err != nil {
+	if err := transferPartnerStateTx(tx, rid, partnerID, newID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(`DELETE FROM partner_changes WHERE rid=?`, rid); err != nil {
@@ -117,7 +114,7 @@ func (s *Store) ConvertPartner(rid, partnerID, newBID int64, consumed []int64, s
 		if err := releaseEquipsTx(tx, rid, id); err != nil {
 			return nil, err
 		}
-		res, err := tx.Exec(`DELETE FROM partners WHERE partner_id=? AND rid=?`, id, rid)
+		res, err := tx.Exec(`DELETE FROM partners WHERE partner_id=? AND rid=? AND locked=0 AND NOT EXISTS (SELECT 1 FROM resonance_slots WHERE partner_id=partners.partner_id)`, id, rid)
 		if err != nil {
 			return nil, err
 		}
@@ -125,8 +122,12 @@ func (s *Store) ConvertPartner(rid, partnerID, newBID int64, consumed []int64, s
 			return nil, ErrConflict
 		}
 	}
-	res, err := tx.Exec(`INSERT INTO partners(rid,bid,lev,star,break_lev,created_at)
-		SELECT rid,?,lev,star,break_lev,created_at FROM partners WHERE partner_id=? AND rid=?`, newBID, partnerID, rid)
+	worn, err := releaseAscensionGear(tx, rid, consumed)
+	if err != nil {
+		return nil, err
+	}
+	res, err := tx.Exec(`INSERT INTO partners(rid,bid,lev,star,break_lev,locked,created_at)
+		SELECT rid,?,lev,star,break_lev,locked,created_at FROM partners WHERE partner_id=? AND rid=?`, newBID, partnerID, rid)
 	if err != nil {
 		return nil, err
 	}
@@ -137,10 +138,7 @@ func (s *Store) ConvertPartner(rid, partnerID, newBID int64, consumed []int64, s
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(`UPDATE hero_equips SET partner_id=? WHERE partner_id=?`, newID, partnerID); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(`UPDATE formation_slots SET partner_id=? WHERE rid=? AND partner_id=?`, newID, rid, partnerID); err != nil {
+	if err := transferPartnerStateTx(tx, rid, partnerID, newID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(`DELETE FROM partners WHERE partner_id=? AND rid=?`, partnerID, rid); err != nil {
@@ -150,6 +148,9 @@ func (s *Store) ConvertPartner(rid, partnerID, newBID int64, consumed []int64, s
 		return nil, err
 	}
 	if err := creditTx(tx, rid, gainA, gainI); err != nil {
+		return nil, err
+	}
+	if err := creditTx(tx, rid, nil, worn); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

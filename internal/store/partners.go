@@ -253,11 +253,11 @@ func (s *Store) ascendPartner(rid, partnerID int64, fromStar int, consumed []int
 		if err := releaseEquipsTx(tx, rid, id); err != nil {
 			return nil, err
 		}
-		del := `DELETE FROM partners WHERE partner_id=? AND rid=?`
+		del := `DELETE FROM partners WHERE partner_id=? AND rid=? AND locked=0` + notResonating
 		delArgs := []any{id, rid}
 		if roster != nil {
 			planned := roster[id]
-			del += ` AND locked=0 AND bid=? AND star=? AND lev=? AND break_lev=?` + notResonating
+			del += ` AND bid=? AND star=? AND lev=? AND break_lev=?`
 			delArgs = append(delArgs, planned.BID, planned.Star, planned.Lev, planned.BreakLev)
 		}
 		res, err := tx.Exec(del, delArgs...)
@@ -274,15 +274,12 @@ func (s *Store) ascendPartner(rid, partnerID int64, fromStar int, consumed []int
 	if err := creditTx(tx, rid, gainAssets, gainItems); err != nil {
 		return nil, err
 	}
-	var worn map[int64]int64
-	if roster != nil {
-		worn, err = releaseAscensionGear(tx, rid, consumed)
-		if err != nil {
-			return nil, err
-		}
-		if err := creditTx(tx, rid, nil, worn); err != nil {
-			return nil, err
-		}
+	worn, err := releaseAscensionGear(tx, rid, consumed)
+	if err != nil {
+		return nil, err
+	}
+	if err := creditTx(tx, rid, nil, worn); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -495,10 +492,11 @@ func (s *Store) ConsumePartners(rid int64, ids []int64, spendAssets, spendItems,
 	defer tx.Rollback()
 	for _, id := range ids {
 		var locked bool
-		if err := tx.QueryRow(`SELECT locked FROM partners WHERE partner_id=? AND rid=?`, id, rid).Scan(&locked); err != nil {
+		var resonating int
+		if err := tx.QueryRow(`SELECT locked, EXISTS(SELECT 1 FROM resonance_slots WHERE partner_id=partners.partner_id) FROM partners WHERE partner_id=? AND rid=?`, id, rid).Scan(&locked, &resonating); err != nil {
 			return ErrConflict
 		}
-		if locked {
+		if locked || resonating != 0 {
 			return ErrConflict
 		}
 		if err := releaseEquipsTx(tx, rid, id); err != nil {
@@ -512,10 +510,17 @@ func (s *Store) ConsumePartners(rid int64, ids []int64, spendAssets, spendItems,
 			return ErrConflict
 		}
 	}
+	worn, err := releaseAscensionGear(tx, rid, ids)
+	if err != nil {
+		return err
+	}
 	if err := spendTx(tx, rid, spendAssets, spendItems); err != nil {
 		return err
 	}
 	if err := creditTx(tx, rid, gainAssets, gainItems); err != nil {
+		return err
+	}
+	if err := creditTx(tx, rid, nil, worn); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -60,8 +60,8 @@ func (s *Store) OfferPartners(rid int64, ids []int64, gainAssets, gainItems map[
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
-		var locked int
-		if err := tx.QueryRow(`SELECT locked FROM partners WHERE partner_id=? AND rid=?`, id, rid).Scan(&locked); err != nil || locked != 0 {
+		var locked, resonating int
+		if err := tx.QueryRow(`SELECT locked, EXISTS(SELECT 1 FROM resonance_slots WHERE partner_id=partners.partner_id) FROM partners WHERE partner_id=? AND rid=?`, id, rid).Scan(&locked, &resonating); err != nil || locked != 0 || resonating != 0 {
 			return ErrConflict
 		}
 		if err := releaseEquipsTx(tx, rid, id); err != nil {
@@ -71,7 +71,14 @@ func (s *Store) OfferPartners(rid int64, ids []int64, gainAssets, gainItems map[
 			return err
 		}
 	}
+	worn, err := releaseAscensionGear(tx, rid, ids)
+	if err != nil {
+		return err
+	}
 	if err := creditTx(tx, rid, gainAssets, gainItems); err != nil {
+		return err
+	}
+	if err := creditTx(tx, rid, nil, worn); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -127,24 +127,39 @@ func (g *GuildService) secretState(gd *store.Guild, now time.Time) (*store.Secre
 	if err != nil {
 		return nil, err
 	}
-	changed := false
-	if st.Bid != 0 && !st.Settled && now.Unix() >= st.EndTime {
-		if err := g.secretSettle(gd, st); err != nil {
-			return nil, err
+	dueSettle := st.Bid != 0 && !st.Settled && now.Unix() >= st.EndTime
+	dueCool := st.Bid != 0 && now.Unix() >= st.StartTime+guildSecretCfg.BossInterval
+	if !dueSettle && !dueCool {
+		return st, nil
+	}
+	g.secretMu.Lock()
+	defer g.secretMu.Unlock()
+	err = g.Store.AdminTransaction(func(tx *store.Store) error {
+		var err error
+		st, err = tx.SecretStateOf(gd.GID)
+		if err != nil {
+			return err
 		}
-		changed = true
-	}
-	if st.Bid != 0 && now.Unix() >= st.StartTime+guildSecretCfg.BossInterval {
-		st.Bid, st.HP, st.MaxHP = 0, 0, 0
-		changed = true
-	}
-	if changed {
-		return st, g.Store.SaveSecretState(st)
-	}
-	return st, nil
+		changed := false
+		if st.Bid != 0 && !st.Settled && now.Unix() >= st.EndTime {
+			if err := g.secretSettleTx(tx, gd, st); err != nil {
+				return err
+			}
+			changed = true
+		}
+		if st.Bid != 0 && now.Unix() >= st.StartTime+guildSecretCfg.BossInterval {
+			st.Bid, st.HP, st.MaxHP = 0, 0, 0
+			changed = true
+		}
+		if changed {
+			return tx.SaveSecretState(st)
+		}
+		return nil
+	})
+	return st, err
 }
 
-func (g *GuildService) secretSettle(gd *store.Guild, st *store.SecretState) error {
+func (g *GuildService) secretSettleTx(stDB *store.Store, gd *store.Guild, st *store.SecretState) error {
 	boss := guildSecretCfg.boss[st.Bid]
 	st.Settled, st.Success = true, st.HP == 0
 	lines := secretLines(st)
@@ -154,7 +169,7 @@ func (g *GuildService) secretSettle(gd *store.Guild, st *store.SecretState) erro
 		lines[boss.PassID] = prev.ID
 	}
 	saveLines(st, lines)
-	list, err := g.Store.SecretDamages(gd.GID, st.Seq)
+	list, err := stDB.SecretDamages(gd.GID, st.Seq)
 	if err != nil {
 		return err
 	}
@@ -165,7 +180,7 @@ func (g *GuildService) secretSettle(gd *store.Guild, st *store.SecretState) erro
 		}
 		m := store.Mail{SrvID: gd.SrvID, Subject: "公会秘境排名奖励", Content: "你在公会秘境讨伐" + boss.Name + "的伤害排名第" + itoa64(int64(i+1)) + "，这是排名奖励。",
 			FromName: "公会秘境", CreatedBy: "guildsecret", Attachments: attachmentsOf(reward)}
-		if _, err := g.Store.CreateMail(m, []int64{d.RID}); err != nil {
+		if _, err := stDB.CreateMail(m, []int64{d.RID}); err != nil {
 			return err
 		}
 	}
@@ -329,40 +344,59 @@ func (g *GuildService) registerSecret(r *gateway.Router) {
 		if m.Post > store.PostAssistant {
 			return refuse("需要会长或者副会长消耗公会活跃开启")
 		}
-		st, err := g.secretState(gd, s.Now())
-		if err != nil {
+		if _, err := g.secretState(gd, s.Now()); err != nil {
 			return err
 		}
-		lines := secretLines(st)
 		boss, valid := guildSecretCfg.boss[req.Int("boss_id")]
-		switch {
-		case !valid || lines[boss.PassID] != boss.ID:
+		if !valid {
 			return refuse("该领主当前不可讨伐")
-		case st.Bid != 0:
-			return refuse("讨伐的冷却时间还没有结束")
-		case gd.Lev < 1:
+		}
+		if gd.Lev < 1 {
 			return refuse("公会等级不足")
 		}
-		vit, err := g.Store.GuildVitality(gd.GID)
+		g.secretMu.Lock()
+		refusal := ""
+		err = g.Store.AdminTransaction(func(tx *store.Store) error {
+			st, err := tx.SecretStateOf(gd.GID)
+			if err != nil {
+				return err
+			}
+			lines := secretLines(st)
+			switch {
+			case lines[boss.PassID] != boss.ID:
+				refusal = "该领主当前不可讨伐"
+				return nil
+			case st.Bid != 0:
+				refusal = "讨伐的冷却时间还没有结束"
+				return nil
+			}
+			vit, err := tx.GuildVitality(gd.GID)
+			if err != nil {
+				return err
+			}
+			if vit < boss.Active {
+				refusal = "所需公会活跃不足"
+				return nil
+			}
+			st.Vitality = vit - boss.Active
+			st.Seq++
+			st.Bid = boss.ID
+			span := boss.HP[1] - boss.HP[0]
+			st.MaxHP = boss.HP[0]
+			if span > 0 {
+				st.MaxHP += rngOf().Int63n(span + 1)
+			}
+			st.HP = st.MaxHP
+			st.StartTime, st.EndTime, st.KillTime = s.Now().Unix(), s.Now().Unix()+boss.Time, 0
+			st.Settled, st.Success = false, false
+			return tx.SaveSecretState(st)
+		})
+		g.secretMu.Unlock()
 		if err != nil {
 			return err
 		}
-		if vit < boss.Active {
-			return refuse("所需公会活跃不足")
-		}
-		st.Vitality = vit - boss.Active
-		st.Seq++
-		st.Bid = boss.ID
-		span := boss.HP[1] - boss.HP[0]
-		st.MaxHP = boss.HP[0]
-		if span > 0 {
-			st.MaxHP += rngOf().Int63n(span + 1)
-		}
-		st.HP = st.MaxHP
-		st.StartTime, st.EndTime, st.KillTime = s.Now().Unix(), s.Now().Unix()+boss.Time, 0
-		st.Settled, st.Success = false, false
-		if err := g.Store.SaveSecretState(st); err != nil {
-			return err
+		if refusal != "" {
+			return refuse(refusal)
 		}
 		if err := s.Send(26801, proto.Message{"flag": 1, "msg": "开始讨伐"}); err != nil {
 			return err

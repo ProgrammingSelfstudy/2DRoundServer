@@ -7,13 +7,17 @@ import type { Order } from "@/domain/operations";
 
 const INTERVAL = 15000;
 const LIMIT = 200;
-const baseTitle = document.title;
 // Shared by the menu badge and the pay page, so one poller serves both.
 export const pendingPay = ref(0);
 let known = new Set<string>();
 let first = true;
 let timer: ReturnType<typeof setInterval> | undefined;
 let polling = false;
+
+function syncDocumentTitle() {
+  const clean = document.title.replace(/^\(\d+\)\s+/, "");
+  document.title = pendingPay.value ? `(${pendingPay.value}) ${clean}` : clean;
+}
 
 function beep() {
   try {
@@ -37,7 +41,7 @@ async function poll() {
     const fresh = data.items.filter(o => !known.has(o.order_no));
     known = new Set(data.items.map(o => o.order_no));
     pendingPay.value = data.items.length;
-    document.title = pendingPay.value ? `(${pendingPay.value}) ${baseTitle}` : baseTitle;
+    syncDocumentTitle();
     // The first poll after login only seeds the set: old orders are not "new".
     if (!first && fresh.length) {
       const total = fresh.reduce((sum, o) => sum + o.amount_cents, 0) / 100;
@@ -64,7 +68,7 @@ function stop() {
   known = new Set();
   first = true;
   pendingPay.value = 0;
-  document.title = baseTitle;
+  syncDocumentTitle();
 }
 
 // Called once from the layout: polls while a signed-in role may read orders.
@@ -78,6 +82,11 @@ export function usePendingPay() {
       timer ??= setInterval(poll, INTERVAL);
     },
     { immediate: true }
+  );
+  watch(
+    () => router.currentRoute.value.fullPath,
+    () => syncDocumentTitle(),
+    { flush: "post" }
   );
   onBeforeUnmount(stop);
 }

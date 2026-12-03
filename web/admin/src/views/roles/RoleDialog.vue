@@ -205,7 +205,7 @@ const lookKind = ref("avatar");
 const lookId = ref<number>();
 const lookDays = ref<number | undefined>(0);
 const lookKinds: Record<string, string> = { face: "头像", backdrop: "背景", avatar: "头像框", bubble: "气泡", title: "称号" };
-const camps: Record<number, string> = { 1: "水", 2: "火", 3: "风", 4: "光", 5: "暗" };
+const camps: Record<number, string> = { 1: "海贼新星", 2: "草帽联盟", 3: "强者", 4: "海军", 5: "五皇团", 7: "传奇" };
 const assetNames: Record<string, string> = {
   coin: "金币",
   gold: "钻石",

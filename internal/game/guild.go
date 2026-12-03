@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -135,10 +136,11 @@ func validGuildSign(v string) bool {
 
 // GuildService runs the guilds of one server.
 type GuildService struct {
-	Store *store.Store
-	SrvID string
-	Hub   *gateway.Hub
-	Log   *log.Logger
+	Store    *store.Store
+	SrvID    string
+	Hub      *gateway.Hub
+	Log      *log.Logger
+	secretMu sync.Mutex
 }
 
 // guildPower is a role's power the way the lists show it.

@@ -454,7 +454,7 @@ func (g *GuildService) registerBoss(r *gateway.Router) {
 		if len(team) == 0 {
 			return refuse("没有可以出战的英雄")
 		}
-		if h5 && st.BuffEnd > now.Unix() && st.BuffLev > 0 && st.BuffLev <= int64(len(guildBossCfg.Buffs)) {
+		if st.BuffEnd > now.Unix() && st.BuffLev > 0 && st.BuffLev <= int64(len(guildBossCfg.Buffs)) {
 			boost := guildBossCfg.Buffs[st.BuffLev-1].AtkPer
 			for i := range team {
 				team[i].atk += team[i].atk * boost / 1000

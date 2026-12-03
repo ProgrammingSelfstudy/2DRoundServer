@@ -177,7 +177,8 @@ func (f *fightSim) useSkillBook(lib *skillbook.Library) {
 		if role == "" {
 			role = "fighter"
 		}
-		roster = append(roster, skillbook.Combatant{Team: side, Cell: cell, Role: role, Stats: a.base(u), HP: u.hp, Skills: skills})
+		element := map[int64]string{1: "tide", 2: "ember", 3: "moss"}[u.camp]
+		roster = append(roster, skillbook.Combatant{Team: side, Cell: cell, Role: role, Element: element, Stats: a.base(u), HP: u.hp, Skills: skills})
 	}
 	var runtimeSeed uint64
 	if f.preview != nil {

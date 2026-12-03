@@ -247,7 +247,11 @@ func serveControl(addr string, handler http.Handler) error {
 		if err != nil {
 			host = r.Host
 		}
-		if !(host == "localhost" || net.ParseIP(host).IsLoopback()) || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			remoteHost = r.RemoteAddr
+		}
+		if !net.ParseIP(remoteHost).IsLoopback() || !(host == "localhost" || net.ParseIP(host).IsLoopback()) || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			http.Error(w, "local service requests only", http.StatusForbidden)
 			return
 		}

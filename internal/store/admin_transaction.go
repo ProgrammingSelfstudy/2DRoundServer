@@ -31,6 +31,9 @@ func (s *Store) AdminTransaction(fn func(scoped *Store) error) error {
 }
 
 func (s *Store) withTransaction(fn func(scoped *Store, tx *sql.Tx) error) error {
+	if existing, ok := s.db.(*transactionDB); ok {
+		return fn(s, existing.Tx)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err

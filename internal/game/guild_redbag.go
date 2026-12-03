@@ -236,45 +236,59 @@ func (g *GuildService) registerRedbag(r *gateway.Router) {
 		if !ok {
 			return refuse("红包不存在")
 		}
-		redbagMu.Lock()
-		defer redbagMu.Unlock()
-		d, err := g.redbagDay(role.RID, s.Now())
-		if err != nil {
-			return err
-		}
-		switch {
-		case req.Int("loss_type") != redbagSendItem || len(kind.LossItem) == 0:
+		if req.Int("loss_type") != redbagSendItem || len(kind.LossItem) == 0 {
 			return refuse("暂不支持充值发红包")
-		case d.Sent >= g.cfg("red_packet_send"):
-			return refuse("今日发红包次数已达上限")
-		case d.Kind[kind.ID] >= kind.Limit:
-			return refuse("该红包今日发放次数已达上限")
 		}
-		book, err := g.loadRedbags(s.Now())
+		redbagMu.Lock()
+		var b *redbag
+		var sentCount int64
+		refusal := ""
+		err = g.Store.AdminTransaction(func(tx *store.Store) error {
+			d, err := loadRedbagDay(tx, role.RID, s.Now())
+			if err != nil {
+				return err
+			}
+			switch {
+			case d.Sent >= g.cfg("red_packet_send"):
+				refusal = "今日发红包次数已达上限"
+				return nil
+			case d.Kind[kind.ID] >= kind.Limit:
+				refusal = "该红包今日发放次数已达上限"
+				return nil
+			}
+			book, err := loadRedbagBook(tx, g.SrvID, s.Now())
+			if err != nil {
+				return err
+			}
+			spendA, spendI := g.payFor(kind.LossItem)
+			gainA, gainI := g.payFor(kind.Reward)
+			if err := tx.Exchange(role.RID, spendA, spendI, gainA, gainI); err != nil {
+				refusal = "红包令不足"
+				return nil
+			}
+			face := int64(role.FaceID)
+			if face == 0 {
+				face = store.DefaultFaceID
+			}
+			book.Next++
+			b = &redbag{ID: book.Next, GID: gd.GID, Kind: kind.ID, RID: role.RID, Name: role.Name, Face: face, Post: m.Post, Val: kind.Val, Max: kind.Num, Sent: s.Now().Unix()}
+			book.Bags = append(book.Bags, b)
+			if err := tx.SaveGlobal(g.SrvID, redbagModule, book); err != nil {
+				return err
+			}
+			d.Sent++
+			d.Kind[kind.ID]++
+			sentCount = d.Sent
+			return tx.SaveState(role.RID, redbagDayMod, d)
+		})
+		redbagMu.Unlock()
 		if err != nil {
 			return err
 		}
-		spendA, spendI := g.payFor(kind.LossItem)
-		gainA, gainI := g.payFor(kind.Reward)
-		if err := g.Store.Exchange(role.RID, spendA, spendI, gainA, gainI); err != nil {
-			return refuse("红包令不足")
+		if refusal != "" {
+			return refuse(refusal)
 		}
-		face := int64(role.FaceID)
-		if face == 0 {
-			face = store.DefaultFaceID
-		}
-		book.Next++
-		b := &redbag{ID: book.Next, GID: gd.GID, Kind: kind.ID, RID: role.RID, Name: role.Name, Face: face, Post: m.Post, Val: kind.Val, Max: kind.Num, Sent: s.Now().Unix()}
-		book.Bags = append(book.Bags, b)
-		if err := g.Store.SaveGlobal(g.SrvID, redbagModule, book); err != nil {
-			return err
-		}
-		d.Sent++
-		d.Kind[kind.ID]++
-		if err := g.Store.SaveState(role.RID, redbagDayMod, d); err != nil {
-			return err
-		}
-		if err := s.Send(13535, proto.Message{"code": 1, "msg": "发放成功", "day_send_num": d.Sent}); err != nil {
+		if err := s.Send(13535, proto.Message{"code": 1, "msg": "发放成功", "day_send_num": sentCount}); err != nil {
 			return err
 		}
 		if err := sendAssets(s, g.Store, role.RID); err != nil {
@@ -308,55 +322,69 @@ func (g *GuildService) registerRedbag(r *gateway.Router) {
 			return refuse("你还没有加入公会")
 		}
 		redbagMu.Lock()
-		defer redbagMu.Unlock()
-		book, err := g.loadRedbags(s.Now())
-		if err != nil {
-			return err
-		}
 		var b *redbag
-		for _, x := range book.Bags {
-			if x.ID == req.Int("id") && x.GID == gd.GID {
-				b = x
+		var val, recvCount int64
+		refusal := ""
+		err = g.Store.AdminTransaction(func(tx *store.Store) error {
+			book, err := loadRedbagBook(tx, g.SrvID, s.Now())
+			if err != nil {
+				return err
 			}
-		}
-		d, err := g.redbagDay(role.RID, s.Now())
+			for _, x := range book.Bags {
+				if x.ID == req.Int("id") && x.GID == gd.GID {
+					b = x
+				}
+			}
+			d, err := loadRedbagDay(tx, role.RID, s.Now())
+			if err != nil {
+				return err
+			}
+			left, shares := int64(0), int64(0)
+			if b != nil {
+				left, shares = b.left()
+			}
+			switch {
+			case b == nil:
+				refusal = "红包不存在"
+				return nil
+			case b.claimedBy(role.RID):
+				refusal = "你已经领过这个红包了"
+				return nil
+			case b.Sent+redbagLife <= s.Now().Unix():
+				refusal = "红包已过期"
+				return nil
+			case shares <= 0:
+				refusal = "红包已被抢完"
+				return nil
+			case d.Recv >= g.cfg("red_packet_get"):
+				refusal = "今日领取红包次数已达上限"
+				return nil
+			}
+			val = redbagShare(left, shares)
+			kind := redbagCfg[b.Kind]
+			if err := tx.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, map[int64]int64{redbagAsset(kind.Assets): val}, map[int64]int64{}); err != nil {
+				return err
+			}
+			face := int64(role.FaceID)
+			if face == 0 {
+				face = store.DefaultFaceID
+			}
+			b.Claims = append(b.Claims, redbagClaim{RID: role.RID, SrvID: role.SrvID, Name: role.Name, Face: face, Post: m.Post, Val: val, Time: s.Now().Unix()})
+			if err := tx.SaveGlobal(g.SrvID, redbagModule, book); err != nil {
+				return err
+			}
+			d.Recv++
+			recvCount = d.Recv
+			return tx.SaveState(role.RID, redbagDayMod, d)
+		})
+		redbagMu.Unlock()
 		if err != nil {
 			return err
 		}
-		left, shares := int64(0), int64(0)
-		if b != nil {
-			left, shares = b.left()
+		if refusal != "" {
+			return refuse(refusal)
 		}
-		switch {
-		case b == nil:
-			return refuse("红包不存在")
-		case b.claimedBy(role.RID):
-			return refuse("你已经领过这个红包了")
-		case b.Sent+redbagLife <= s.Now().Unix():
-			return refuse("红包已过期")
-		case shares <= 0:
-			return refuse("红包已被抢完")
-		case d.Recv >= g.cfg("red_packet_get"):
-			return refuse("今日领取红包次数已达上限")
-		}
-		val := redbagShare(left, shares)
-		kind := redbagCfg[b.Kind]
-		if err := g.Store.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, map[int64]int64{redbagAsset(kind.Assets): val}, map[int64]int64{}); err != nil {
-			return err
-		}
-		face := int64(role.FaceID)
-		if face == 0 {
-			face = store.DefaultFaceID
-		}
-		b.Claims = append(b.Claims, redbagClaim{RID: role.RID, SrvID: role.SrvID, Name: role.Name, Face: face, Post: m.Post, Val: val, Time: s.Now().Unix()})
-		if err := g.Store.SaveGlobal(g.SrvID, redbagModule, book); err != nil {
-			return err
-		}
-		d.Recv++
-		if err := g.Store.SaveState(role.RID, redbagDayMod, d); err != nil {
-			return err
-		}
-		if err := s.Send(13536, proto.Message{"code": 1, "msg": "领取成功", "id": b.ID, "type": b.Kind, "val": val, "day_recv_num": d.Recv}); err != nil {
+		if err := s.Send(13536, proto.Message{"code": 1, "msg": "领取成功", "id": b.ID, "type": b.Kind, "val": val, "day_recv_num": recvCount}); err != nil {
 			return err
 		}
 		if err := sendAssets(s, g.Store, role.RID); err != nil {

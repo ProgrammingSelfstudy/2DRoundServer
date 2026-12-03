@@ -28,28 +28,39 @@ type BackupFile struct {
 // can be copied. The copy is opened and checked before it is returned; a copy that
 // fails the check is removed and reported as an error.
 func (s *Store) Backup(dir string) (string, error) {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	stamp := s.now().Format("20060102-150405")
 	path := filepath.Join(dir, backupPrefix+stamp+backupSuffix)
 	for i := 2; ; i++ { // two backups in the same second get distinct names
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			break
+		if _, err := os.Stat(path); err != nil {
+			if os.IsNotExist(err) {
+				break
+			}
+			return "", err
 		}
 		path = filepath.Join(dir, fmt.Sprintf("%s%s-%d%s", backupPrefix, stamp, i, backupSuffix))
 	}
-	if _, err := s.db.Exec(`VACUUM INTO ?`, path); err != nil {
-		os.Remove(path)
+	tmp := path + ".tmp"
+	_ = os.Remove(tmp)
+	if _, err := s.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
+		_ = os.Remove(tmp)
 		return "", err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		os.Remove(path)
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
 		return "", err
 	}
-	if err := verifyDatabase(path); err != nil {
-		os.Remove(path)
+	if err := verifyDatabase(tmp); err != nil {
+		_ = os.Remove(tmp)
 		return "", fmt.Errorf("backup failed its check: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
 	}
 	return path, nil
 }

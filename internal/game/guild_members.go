@@ -522,7 +522,7 @@ func (g *GuildService) answerApply(s *gateway.Session, kind int, rid int64, repl
 		return reply(false, "参数错误")
 	}
 	h5 := isH5RoleSession(s)
-	if kind == 2 || !h5 {
+	if kind == 2 {
 		had, err := g.Store.DeleteApply(gd.GID, rid)
 		if err != nil {
 			return err
@@ -530,9 +530,21 @@ func (g *GuildService) answerApply(s *gateway.Session, kind int, rid int64, repl
 		if !had {
 			return reply(false, "该申请已不存在")
 		}
-		if kind == 2 {
-			return reply(true, "已拒绝申请")
+		return reply(true, "已拒绝申请")
+	}
+	applies, err := g.Store.AppliesOf(gd.GID)
+	if err != nil {
+		return err
+	}
+	hasApply := false
+	for _, a := range applies {
+		if a.RID == rid {
+			hasApply = true
+			break
 		}
+	}
+	if !hasApply {
+		return reply(false, "该申请已不存在")
 	}
 	applicant, err := g.Store.RoleByID(rid)
 	if errors.Is(err, store.ErrNotFound) {
@@ -547,13 +559,12 @@ func (g *GuildService) answerApply(s *gateway.Session, kind int, rid int64, repl
 	} else if left > 0 {
 		return reply(false, "该玩家刚退出公会，暂时不能加入")
 	}
-	if h5 {
-		err = g.Store.AcceptGuildApplication(gd.GID, s.Role().RID, rid, now, g.cfg("guild_quit_cd"), guildCapacity(gd.Lev))
-	} else {
-		err = g.Store.JoinGuild(gd.GID, rid, now, guildCapacity(gd.Lev))
-	}
+	err = g.Store.AcceptGuildApplication(gd.GID, s.Role().RID, rid, now, g.cfg("guild_quit_cd"), guildCapacity(gd.Lev))
 	switch {
 	case errors.Is(err, store.ErrConflict):
+		if _, mErr := g.Store.MemberOf(rid); mErr == nil {
+			_, _ = g.Store.DeleteApply(gd.GID, rid)
+		}
 		if h5 {
 			return reply(false, "公会已满、申请已失效或管理权限已变化")
 		}

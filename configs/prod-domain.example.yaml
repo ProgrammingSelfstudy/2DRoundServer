@@ -9,8 +9,8 @@ log_keep: 5
 login_http:
   # loopback: players reach it through Caddy (https://play.example.com/loginapi/...)
   addr: 127.0.0.1:8081
-  # true lets anyone who has the link create an account by logging in. Set false once your testers have their accounts.
-  auto_register: true
+  # false requires explicit registration; set true temporarily only if testers should auto-create accounts by logging in.
+  auto_register: false
   token_ttl_hours: 24
   public_base: https://play.example.com/loginapi
 

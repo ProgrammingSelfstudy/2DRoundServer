@@ -205,25 +205,29 @@ func (m *MailService) registerAdminOps(mux *http.ServeMux) {
 				opsWrite(w, nil, &opsError{503, "module owner unavailable: " + mod.Key})
 				return
 			}
-			o.mu.Lock()
-			keys := []string{mod.Key}
-			if strings.HasSuffix(mod.Key, "*") {
-				keys, err = m.Store.GlobalModuleKeys(srv, strings.TrimSuffix(mod.Key, "*"))
-			}
-			if err == nil {
+			err = func() error {
+				o.mu.Lock()
+				defer o.mu.Unlock()
+				keys := []string{mod.Key}
+				if strings.HasSuffix(mod.Key, "*") {
+					var kErr error
+					keys, kErr = m.Store.GlobalModuleKeys(srv, strings.TrimSuffix(mod.Key, "*"))
+					if kErr != nil {
+						return kErr
+					}
+				}
 				for _, key := range keys {
 					if _, ok := FindAdminModule("global", key); !ok {
 						continue
 					}
-					var row map[string]any
-					row, err = globalSnapshot(m.Store, srv, key, mod, o, clock())
-					if err != nil {
-						break
+					row, sErr := globalSnapshot(m.Store, srv, key, mod, o, clock())
+					if sErr != nil {
+						return sErr
 					}
 					items = append(items, row)
 				}
-			}
-			o.mu.Unlock()
+				return nil
+			}()
 			if err != nil {
 				opsWrite(w, nil, err)
 				return

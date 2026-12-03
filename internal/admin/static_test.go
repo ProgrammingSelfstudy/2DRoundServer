@@ -98,6 +98,13 @@ func TestWebUIAllowsConfiguredGameFrame(t *testing.T) {
 		if got := res.Header.Get("Content-Security-Policy"); got != want {
 			t.Errorf("%q: %q, want %q", test.address, got, want)
 		}
+		etag := res.Header.Get("ETag")
+		if err := e.st.SetClientConfig("h5", "h5_game_url", "https://next.example.org/play"); err != nil {
+			t.Fatal(err)
+		}
+		if r, _ := get(t, e, "/", "If-None-Match", etag); r.StatusCode != 200 {
+			t.Fatalf("%q -> next origin returned %d for previous ETag %s", test.address, r.StatusCode, etag)
+		}
 	}
 }
 

@@ -108,6 +108,8 @@ func (s *Server) staticHandler() http.Handler {
 			cfg, _ := s.Store.ClientConfig("h5")
 			if origin := h5FrameOrigin(cfg["h5_game_url"]); origin != "" {
 				policy += " " + origin
+				sum := sha256.Sum256([]byte(etag + "\n" + policy))
+				etag = `"` + hex.EncodeToString(sum[:8]) + `"`
 			}
 		}
 		h.Set("Content-Security-Policy", policy)

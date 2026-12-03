@@ -279,8 +279,10 @@ func (s *Server) verifyAccountPassword(w http.ResponseWriter, r *http.Request, a
 	case acc.Status != 1:
 		fmt.Fprint(w, `{msg="208"}`)
 	case bcrypt.CompareHashAndPassword([]byte(acc.PasswordHash), []byte(pass)) != nil:
+		s.admission.recordFailure(r, acc.Platform, acc.Account)
 		fmt.Fprint(w, `{msg="207"}`)
 	default:
+		s.admission.clearFailures(r, acc.Platform, acc.Account)
 		return true
 	}
 	return false

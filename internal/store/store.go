@@ -29,6 +29,7 @@ var (
 type Store struct {
 	skillMu      sync.Mutex
 	skillVersion SkillPublication
+	backupMu     sync.Mutex
 	db           sqlStoreDB
 	now          func() time.Time
 	chargeLocks  [64]sync.Mutex // bounded per-Store stripes, shared by confirms and admin resets
@@ -54,7 +55,7 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
-	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	dsn := path + "?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 	if path == ":memory:" {
 		dsn = "file::memory:?cache=shared&_pragma=foreign_keys(1)"
 	}

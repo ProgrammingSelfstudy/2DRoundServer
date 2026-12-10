@@ -561,6 +561,11 @@ func (s *Store) Donate(rid, day int64, kind int, spendAssets, spendItems, gainAs
 		return DonateResult{}, err
 	}
 	contribution := gainAssets[10]
+	if diamonds := spendAssets[3]; diamonds > 0 {
+		if err := addTrialProgress(tx, rid, "guildDonated", diamonds); err != nil {
+			return DonateResult{}, err
+		}
+	}
 	if _, err := tx.Exec(`UPDATE guild_members SET donate=donate+?, day_donate=?, donate_day=?, donate_type=? WHERE rid=?`, contribution, contribution, day, kind, rid); err != nil {
 		return DonateResult{}, err
 	}

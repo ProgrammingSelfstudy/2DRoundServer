@@ -134,6 +134,10 @@ func (m *ArenaMatchTx) CreditReward(rid int64, assets, items map[int64]int64) er
 	return creditTx(m.tx, rid, assets, items)
 }
 
+func (m *ArenaMatchTx) RecordUnderdogWin(rid, power, opponentPower, rounds int64) error {
+	return recordUnderdogWin(m.tx, rid, power, opponentPower, rounds)
+}
+
 // CommitArenaMatch reserves this exact open slot before touching either player's standing.
 // The reservation, payment, reward, replay and logs roll back together if settlement fails.
 func (s *Store) CommitArenaMatch(rid int64, slot ArenaSlot, settle func(*ArenaMatchTx) error) error {

@@ -68,17 +68,23 @@ const elementCustomsPerGroup = 12
 const elementPrivilege = 105
 
 type elementState struct {
-	Count    int64           // challenges kept
-	CountAt  int64           // when the count was last brought up to date (unix)
-	BuyDay   int64           // the day the buys below belong to
-	Bought   int64           // challenges bought that day
-	PrBought int64           // of them the ones bought with the privilege, after the normal buys
-	GiftDay  int64           // the day the privilege's free challenges were last given
-	Cleared  map[int64]int64 // group -> the highest customs cleared
+	Count                    int64           // challenges kept
+	CountAt                  int64           // when the count was last brought up to date (unix)
+	BuyDay                   int64           // the day the buys below belong to
+	Bought                   int64           // challenges bought that day
+	PrBought                 int64           // of them the ones bought with the privilege, after the normal buys
+	GiftDay                  int64           // the day the privilege's free challenges were last given
+	Cleared                  map[int64]int64 // group -> the highest customs cleared
+	TrialWeek                int64
+	TrialCleared             map[int64]int64 // base -> highest stage beaten during TrialWeek
+	TrialAllSix, TrialAllTen bool
 }
 
 // settle brings the challenges up to the time: one comes every refresh_time seconds up to the limit.
 func (d *elementState) settle(now int64) {
+	if d.Cleared == nil {
+		d.Cleared = map[int64]int64{}
+	}
 	max := elementCfg.Const["refresh_number"]
 	if d.CountAt == 0 {
 		d.Count, d.CountAt = max, now
@@ -95,9 +101,34 @@ func (d *elementState) settle(now int64) {
 			d.CountAt = now
 		}
 	}
-	if d.Cleared == nil {
-		d.Cleared = map[int64]int64{}
+}
+
+func (d *elementState) recordTrialClear(base, stage int64, now time.Time) {
+	week := homeWeek(now)
+	if d.TrialWeek != week || d.TrialCleared == nil {
+		d.TrialWeek, d.TrialCleared = week, map[int64]int64{}
 	}
+	d.TrialCleared[base] = max(d.TrialCleared[base], stage)
+	six, ten := d.weekTrialProgress(now)
+	d.TrialAllSix = six == int64(len(elementCfg.Bases))
+	d.TrialAllTen = ten == int64(len(elementCfg.Bases))
+}
+
+func (d *elementState) weekTrialProgress(now time.Time) (six, ten int64) {
+	if d.TrialWeek == homeWeek(now) {
+		for _, base := range elementCfg.Bases {
+			stage := d.TrialCleared[base.Type]
+			six += int64(b2i(stage >= 6))
+			ten += int64(b2i(stage >= 10))
+		}
+	}
+	if d.TrialAllSix {
+		six = int64(len(elementCfg.Bases))
+	}
+	if d.TrialAllTen {
+		ten = int64(len(elementCfg.Bases))
+	}
+	return
 }
 
 func (d *elementState) day(today int64) {
@@ -397,14 +428,33 @@ func RegisterElement(r *gateway.Router, st *store.Store) {
 			if won {
 				result = 1
 				gained = c.Auto
+				d.recordTrialClear(req.Int("type"), c.ID, s.Now())
 				if c.ID > d.Cleared[c.Group] {
 					d.Cleared[c.Group] = c.ID
 					gained = c.First
 				}
-				if err := save(role, d); err != nil {
+				var score int64
+				for _, stage := range d.TrialCleared {
+					score += stage
+				}
+				assets, items := map[int64]int64{}, map[int64]int64{}
+				splitGains(guildGains(pairsOf(gained)), 1, assets, items)
+				now := s.Now()
+				if err := st.AdminTransaction(func(tx *store.Store) error {
+					if err := tx.SaveState(role.RID, elementModule, d); err != nil {
+						return err
+					}
+					if err := tx.SaveTerritoryTrialScore(role.SrvID, d.TrialWeek, role.RID, score, now.Unix()); err != nil {
+						return err
+					}
+					return tx.Exchange(role.RID, nil, nil, assets, items)
+				}); err != nil {
 					return err
 				}
-				if err := reward(s, role, gained); err != nil {
+				if err := sendAssets(s, st, role.RID); err != nil {
+					return err
+				}
+				if err := sendBackpack(s, st); err != nil {
 					return err
 				}
 			}

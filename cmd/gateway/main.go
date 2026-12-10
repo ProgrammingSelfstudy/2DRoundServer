@@ -47,7 +47,7 @@ func main() {
 	reportConfig(cfg, st)
 	// Sessions that ended while no gateway was running (it was killed or crashed)
 	// never got a logout time; give them one so friends do not see them as just left.
-	if n, err := st.MarkStaleSessionsOffline(); err != nil {
+	if n, err := st.MarkStaleSessionsOffline(cfg.Gateway.SrvID); err != nil {
 		log.Fatal(err)
 	} else if n > 0 {
 		log.Printf("marked %d roles offline that were left online by a previous run", n)
@@ -126,7 +126,7 @@ func registerGame(gw *gateway.Server, st *store.Store, cfg *config.Config) func(
 	gw.OnCommand = game.RecordCommand(st)
 	chat := &game.ChatService{Store: st, SrvID: cfg.Gateway.SrvID, Hub: gw.Hub, Log: logger, MinInterval: time.Second}
 	chat.Register(gw.Router)
-	(&game.Login{Store: st, SrvID: cfg.Gateway.SrvID, Hub: gw.Hub, Log: logger, MaxRoles: 3, Friends: friends, OnlineGift: online, Chat: chat, NewRoleFlow: cfg.Gateway.NewRoleFlow}).Register(gw.Router)
+	(&game.Login{Store: st, SrvID: cfg.Gateway.SrvID, Hub: gw.Hub, Log: logger, MaxRoles: 3, Friends: friends, OnlineGift: online, Chat: chat, NewRoleFlow: cfg.Gateway.NewRoleFlow, OriginalOnboarding: cfg.Gateway.OriginalOnboarding}).Register(gw.Router)
 	mail := &game.MailService{Store: st, SrvID: cfg.Gateway.SrvID, Hub: gw.Hub, Log: logger}
 	mail.Register(gw.Router)
 	notices := &game.NoticeService{Store: st, Hub: gw.Hub, Log: logger}
@@ -141,6 +141,7 @@ func registerGame(gw *gateway.Server, st *store.Store, cfg *config.Config) func(
 	game.RegisterShop(gw.Router, st)
 	game.RegisterH5Shop(gw.Router, st)
 	game.RegisterMarket(gw.Router, st)
+	game.RegisterPeerMarket(gw.Router, st)
 	game.RegisterArena(gw.Router, st)
 	game.RegisterLadder(gw.Router, st)
 	game.RegisterElitematch(gw.Router, st)
@@ -179,8 +180,8 @@ func registerGame(gw *gateway.Server, st *store.Store, cfg *config.Config) func(
 	game.RegisterChatShare(gw.Router, st)
 	game.RegisterTicket(gw.Router, st)
 	game.RegisterLook(gw.Router, st)
-	game.RegisterStory(gw.Router)
-	game.RegisterGuide(gw.Router)
+	game.RegisterStory(gw.Router, st)
+	game.RegisterGuide(gw.Router, st)
 	game.RegisterWelfare(gw.Router, st)
 	game.RegisterLoginDay(gw.Router, st, cfg.Gateway.SevenDayLogin)
 	game.RegisterHolidayConvert(gw.Router, st)
@@ -213,6 +214,8 @@ func registerGame(gw *gateway.Server, st *store.Store, cfg *config.Config) func(
 	game.RegisterGuildWar(gw.Router, st, gw.Hub)
 	game.RegisterPrimus(gw.Router, st)
 	game.RegisterCrossClosed(gw.Router, st)
+	game.RegisterPeak(gw.Router, st)
+	game.RegisterH5Trials(gw.Router, st)
 	game.RegisterEquipment(gw.Router, st)
 	game.RegisterFormation(gw.Router, st)
 	game.RegisterFeat(gw.Router, st)
@@ -233,6 +236,7 @@ func registerGame(gw *gateway.Server, st *store.Store, cfg *config.Config) func(
 		go game.WatchActivities(st, gw.Hub, 15*time.Second, time.Now, make(chan struct{}))
 		go champion.Run(make(chan struct{}))
 		go crossChampion.Run(make(chan struct{}))
+		go game.RunPeakPredictions(st, cfg.Gateway.SrvID, logger, make(chan struct{}))
 	}
 }
 

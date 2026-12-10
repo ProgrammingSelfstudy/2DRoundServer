@@ -27,11 +27,11 @@ func (c *champSvc) phaseOf(stt *champState, now time.Time) champPhase {
 	}
 	p.ev = ev
 	t := now.Unix()
-	for i := champRounds - 1; i >= 0; i-- {
+	for i := ev.roundCount() - 1; i >= 0; i-- {
 		if start, guess, fight, end := champTimes(ev.T0, i); t >= start {
 			p.round = i
 			switch {
-			case t >= end && i == champRounds-1:
+			case t >= end && i == ev.roundCount()-1:
 				p.over, p.status = true, 3
 			case t < guess:
 				p.status = 1
@@ -76,13 +76,13 @@ func (c *champSvc) baseInfoOf(stt *champState, now time.Time, flag int64) proto.
 			m["start_time"], m["end_time"] = 0, 0
 			return m
 		}
-		m["step"], m["step_status"], m["round"], m["round_status"] = champStep4, 2, 2, 3
+		m["step"], m["step_status"], m["round"], m["round_status"] = champStep4, 2, ev.roundCount()-champScoreRnds-3, 3
 	default:
 		i := p.round
 		_, guess, fight, end := champTimes(ev.T0, i)
 		step, round, stepEnd := int64(champStepScore), int64(i+1), ev.T0+champOffsets[champScoreRnds]
 		if i >= champScoreRnds+3 {
-			step, round, stepEnd = champStep4, int64(i-champScoreRnds-2), ev.T0+champOffsets[champRounds]
+			step, round, stepEnd = champStep4, int64(i-champScoreRnds-2), ev.T0+champOffsets[ev.roundCount()]
 		} else if i >= champScoreRnds {
 			step, round, stepEnd = champStep32, int64(i-champScoreRnds+1), ev.T0+champOffsets[champScoreRnds+3]
 		}

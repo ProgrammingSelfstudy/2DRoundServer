@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand"
+	"slices"
 	"sort"
 
 	"2droundserver/internal/gateway"
@@ -353,6 +354,30 @@ func addMaps(a, b map[int64]int64) map[int64]int64 {
 	return out
 }
 
+func rememberArtifactTrials(d *store.ArtifactDoc) bool {
+	swiftness, combo := d.TrialSwiftness, d.TrialCombo
+	for _, a := range d.Pieces {
+		d.TrialSwiftness = d.TrialSwiftness || (slices.Contains(a.Skills, int64(700075)) && slices.Contains(a.Skills, int64(700305)))
+		d.TrialCombo = d.TrialCombo || (slices.Contains(a.Skills, int64(750202)) && slices.Contains(a.Skills, int64(750002)))
+	}
+	return d.TrialSwiftness != swiftness || d.TrialCombo != combo
+}
+
+func artifactAcquired(d *store.ArtifactDoc, ledger map[int64]int64, base int64) int64 {
+	last, inBag, owned := d.Next[base], int64(0), int64(0)
+	for _, a := range d.Pieces {
+		if a.Base != base {
+			continue
+		}
+		last = max(last, a.ID-base*artSerial)
+		owned++
+		if a.Pos == 0 {
+			inBag++
+		}
+	}
+	return max(last, owned) + max(0, ledger[base]-inBag)
+}
+
 // loadArtifacts reads a role's artifact state and makes the bag pieces match the item ledger.
 func loadArtifacts(st *store.Store, rid int64) (*store.ArtifactDoc, error) {
 	d, err := st.ArtifactsOf(rid)
@@ -363,7 +388,10 @@ func loadArtifacts(st *store.Store, rid int64) (*store.ArtifactDoc, error) {
 	if err != nil {
 		return nil, err
 	}
-	if syncArtifacts(d, ledger) {
+	before := rememberArtifactTrials(d)
+	synced := syncArtifacts(d, ledger)
+	after := rememberArtifactTrials(d)
+	if before || synced || after {
 		if err := st.SaveArtifacts(rid, d); err != nil {
 			return nil, err
 		}
@@ -461,6 +489,7 @@ func RegisterArtifact(r *gateway.Router, st *store.Store) {
 			}
 			d.Pieces[i].Partner, d.Pieces[i].Pos = pid, pos
 		}
+		rememberArtifactTrials(d)
 		if err := st.SaveArtifacts(role.RID, d); err != nil {
 			return err
 		}
@@ -548,6 +577,7 @@ func RegisterArtifact(r *gateway.Router, st *store.Store) {
 				d.Recasts[a.Base] = 0
 			}
 		}
+		rememberArtifactTrials(d)
 		if err := st.SaveArtifacts(role.RID, d); err != nil {
 			return err
 		}
@@ -581,6 +611,7 @@ func RegisterArtifact(r *gateway.Router, st *store.Store) {
 		if len(d.Pieces[i].PendAttr) > 0 {
 			d.Pieces[i].Attr, d.Pieces[i].PendAttr = d.Pieces[i].PendAttr, nil
 		}
+		rememberArtifactTrials(d)
 		if err := st.SaveArtifacts(role.RID, d); err != nil {
 			return err
 		}
@@ -632,6 +663,7 @@ func RegisterArtifact(r *gateway.Router, st *store.Store) {
 			}
 		}
 		d.Pieces = kept
+		rememberArtifactTrials(d)
 		if err := st.SaveArtifacts(role.RID, d); err != nil {
 			return err
 		}
@@ -706,6 +738,7 @@ func RegisterArtifact(r *gateway.Router, st *store.Store) {
 			d.Lucky += rule.AddNum
 			flag, msg = 0, "合成失败"
 		}
+		rememberArtifactTrials(d)
 		if err := st.SaveArtifacts(role.RID, d); err != nil {
 			return err
 		}
@@ -761,6 +794,7 @@ func RegisterArtifact(r *gateway.Router, st *store.Store) {
 			return err
 		}
 		d.Lucky -= need
+		rememberArtifactTrials(d)
 		if err := st.SaveArtifacts(role.RID, d); err != nil {
 			return err
 		}

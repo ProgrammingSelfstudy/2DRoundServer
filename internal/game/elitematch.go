@@ -114,15 +114,16 @@ func sideHeroes(intro proto.Message, group int64) []arenaHero {
 
 // eliteRole is what a role keeps in the match.
 type eliteRole struct {
-	Day, Used, Bought         int64
-	Lev, Score, Period        int64
-	Wins, Loses, Streak, Best int64
-	Claimed                   []int64 // levels whose reward was taken
-	Forms                     map[int64][]eliteForm
-	Manifesto                 map[int64]int64
-	Logs                      []eliteLog
-	Next                      int64 // id of the next log line
-	Pending                   *elitePending
+	Day, Used, Bought             int64
+	Lev, Score, Period            int64
+	Wins, Loses, Streak, Best     int64
+	BestFinalRank, BestFinalLevel int64
+	Claimed                       []int64 // levels whose reward was taken
+	Forms                         map[int64][]eliteForm
+	Manifesto                     map[int64]int64
+	Logs                          []eliteLog
+	Next                          int64 // id of the next log line
+	Pending                       *elitePending
 }
 
 // elitePending is the opponent matched and waiting for the fight.
@@ -361,6 +362,37 @@ func (e *eliteSvc) pendingMessage(er *eliteRole, now time.Time) proto.Message {
 	return m
 }
 
+// eliteTeam uses the saved regular-match lineup. If the player has never saved
+// a team or has since removed all of its heroes, use the campaign lineup.
+func (e *eliteSvc) eliteTeam(role *store.Role, er *eliteRole, h5 bool) (formationTeam, error) {
+	team, err := combatFormationFor(e.st, role.RID, formDrama, h5)
+	if err != nil {
+		return team, err
+	}
+	for _, saved := range er.Forms[1] {
+		if saved.Order != 1 {
+			continue
+		}
+		positions, ids := map[int64]bool{}, map[int64]bool{}
+		var slots []store.FormationSlot
+		for _, slot := range saved.Slots {
+			if _, owned := team.byID[slot.ID]; !owned || slot.Pos < 1 || slot.Pos > formMaxPos || positions[slot.Pos] || ids[slot.ID] {
+				continue
+			}
+			positions[slot.Pos], ids[slot.ID] = true, true
+			slots = append(slots, store.FormationSlot{Pos: slot.Pos, PartnerID: slot.ID})
+		}
+		if len(slots) > 0 {
+			team.form.Slots = slots
+			if _, exists := formCells[saved.FormationType]; exists {
+				team.form.FormationType = saved.FormationType
+			}
+		}
+		break
+	}
+	return team, nil
+}
+
 func (e *eliteSvc) enemy(s *gateway.Session, _ proto.Message) error {
 	role := s.Role()
 	if role == nil {
@@ -406,11 +438,12 @@ func (e *eliteSvc) match(s *gateway.Session, req proto.Message) error {
 		o := opps[0]
 		o.Robot = true
 		// a robot copies the team and grows with the rank: 70 per cent at the bottom, 125 at the top
-		mine, formType, _, err := lineupOf(e.st, role.RID)
+		chosen, err := e.eliteTeam(role, er, isH5RoleSession(s))
 		if err != nil {
 			return err
 		}
-		o.Lineup, o.FormType = nil, formType
+		mine, _ := describeArenaLineup(chosen.form.Slots, chosen.byID)
+		o.Lineup, o.FormType = nil, chosen.form.FormationType
 		factor := 70 + 55*(er.Lev-1)/int64(len(eliteCfg.Level)-1) + int64(rng.Intn(11)) - 5
 		var all []store.Partner
 		for _, h := range mine {
@@ -459,8 +492,15 @@ func (e *eliteSvc) fight(s *gateway.Session, _ proto.Message) error {
 	}
 	opp := er.Pending.Opp
 	fights := fightServiceOf(e.st)
-	team, objects, form, err := fights.teamSide(role, isH5RoleSession(s))
+	h5 := isH5RoleSession(s)
+	chosen, err := e.eliteTeam(role, er, h5)
 	if err != nil {
+		e.mu.Unlock()
+		return err
+	}
+	form := chosen.form
+	team, objects := ownFightSide(role, form.FormationType, form.Slots, chosen.byID)
+	if err := attachSkillBook(e.st, team, h5); err != nil {
 		e.mu.Unlock()
 		return err
 	}
@@ -497,7 +537,7 @@ func (e *eliteSvc) fight(s *gateway.Session, _ proto.Message) error {
 	if face == 0 {
 		face = store.DefaultFaceID
 	}
-	_, _, power, _ := lineupOf(e.st, role.RID)
+	_, power := describeArenaLineup(form.Slots, chosen.byID)
 	replayID := recordReplay(e.st, combatElite, replaySide{RID: role.RID, SrvID: role.SrvID, Name: role.Name, Lev: int64(role.Lev), Face: face, Power: power, Form: form.FormationType},
 		replaySide{RID: opp.RID, SrvID: opp.SrvID, Name: opp.Name, Lev: opp.Lev, Face: opp.Face, Power: opp.Power, Form: oform},
 		intro, rounds, won, now.Unix(), replayDetails{Map: fightMap, Sim: sim})

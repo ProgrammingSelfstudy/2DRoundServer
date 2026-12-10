@@ -1,7 +1,9 @@
 package store
 
+import "database/sql"
+
 // Activity is one entry of the schedule: a holiday activity open from StartAt to EndAt (0 = never ends) on a server
-// ('' = every server) while Status is 1. Spec is the JSON of the game's ActivitySpec.
+// (” = every server) while Status is 1. Spec is the JSON of the game's ActivitySpec.
 type Activity struct {
 	ID        int64  `json:"id"`
 	SrvID     string `json:"srv_id"`
@@ -106,4 +108,16 @@ func (s *Store) ActivitiesOf(srv string) ([]Activity, error) {
 		out = append(out, *a)
 	}
 	return out, rows.Err()
+}
+
+// UpdateActivityState locks the receipt before reading it. Reward credits and
+// progress written through the scoped store commit together.
+func (s *Store) UpdateActivityState(rid int64, update func(*Store) error) error {
+	return s.withTransaction(func(scoped *Store, tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO module_state(rid,module,data) VALUES(?,?,?) ON CONFLICT(rid,module) DO NOTHING`,
+			rid, "activity", `{}`); err != nil {
+			return err
+		}
+		return update(scoped)
+	})
 }

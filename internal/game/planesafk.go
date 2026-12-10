@@ -21,6 +21,7 @@ const (
 	pfRound      = 48 * time.Hour // the planes reset every 48 hours (the client's rule text)
 	pfRosterSize = 7              // the strongest seven heroes go along (planes_buff_partner_num)
 	pfHireBase   = 1000000        // hired heroes get ids from here
+	pfMedal      = 25             // 征战勋章 in the captured planes reward tables
 )
 
 // ext types of 28600 (PlanesafkConst.Proto_28600)
@@ -65,6 +66,7 @@ type pfState struct {
 	Goods                           []pfGood
 	Loot                            [][2]int64
 	Cleared, Taken                  map[string]bool
+	ThirdFloorClears                int64
 	RunStart                        int64
 	NextHire                        int64
 	Points                          int64
@@ -106,17 +108,17 @@ func RegisterPlanesafk(r *gateway.Router, db *store.Store) {
 	r.Handle(28626, func(*gateway.Session, proto.Message) error { return nil })
 }
 
-func (p *pfSvc) with(s *gateway.Session, fn func(role *store.Role, st *pfState) error) error {
+func (p *pfSvc) load(s *gateway.Session) (*store.Role, *pfState, error) {
 	role := s.Role()
 	if role == nil {
-		return nil
+		return nil, nil, nil
 	}
 	if fresh, err := p.st.RoleByID(role.RID); err == nil {
 		role = fresh
 	}
 	st := &pfState{}
 	if _, err := p.st.LoadState(role.RID, pfModule, st); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if st.Done == nil {
 		st.Done = map[string]bool{}
@@ -133,14 +135,26 @@ func (p *pfSvc) with(s *gateway.Session, fn func(role *store.Role, st *pfState) 
 	if st.OrderTaken == nil {
 		st.OrderTaken = map[string]bool{}
 	}
+	if st.Cleared["3"] {
+		st.ThirdFloorClears = max(1, st.ThirdFloorClears)
+	}
 	now := s.Now().Unix()
 	if st.RunStart != 0 && now >= st.RunStart+int64(pfRound/time.Second) { // a new round: the board and the relics are gone
 		keep := *st
-		*st = pfState{Points: keep.Points, OrderTaken: keep.OrderTaken, OrderStart: keep.OrderStart, Done: map[string]bool{}, Chosen: map[string]int64{},
+		*st = pfState{Points: keep.Points, OrderTaken: keep.OrderTaken, OrderStart: keep.OrderStart, ThirdFloorClears: keep.ThirdFloorClears,
+			Done: map[string]bool{}, Chosen: map[string]int64{},
 			Cleared: map[string]bool{}, Taken: map[string]bool{}}
 	}
 	if st.OrderStart == 0 {
 		st.OrderStart = now
+	}
+	return role, st, nil
+}
+
+func (p *pfSvc) with(s *gateway.Session, fn func(role *store.Role, st *pfState) error) error {
+	role, st, err := p.load(s)
+	if err != nil || role == nil {
+		return err
 	}
 	if err := fn(role, st); err != nil {
 		return err
@@ -149,9 +163,26 @@ func (p *pfSvc) with(s *gateway.Session, fn func(role *store.Role, st *pfState) 
 }
 
 func (p *pfSvc) gain(s *gateway.Session, role *store.Role, list [][2]int64) error {
+	return p.gainAndSave(s, role, list, nil)
+}
+
+func boostPlanesMedals(st *store.Store, role *store.Role, now time.Time, rewards [][2]int64) error {
+	active, err := activityScoring(st, role, actPlanesGuards, now)
+	if err != nil || !active {
+		return err
+	}
+	for i, gain := range rewards {
+		if gain[0] == pfMedal {
+			rewards[i][1] = gain[1] * 110 / 100
+		}
+	}
+	return nil
+}
+
+func (p *pfSvc) gainAndSave(s *gateway.Session, role *store.Role, list [][2]int64, save func(*store.Store) error) error {
 	ga, gi := map[int64]int64{}, map[int64]int64{}
 	splitGains(guildGains(list), 1, ga, gi)
-	if err := p.st.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
+	if err := p.st.ExchangeAndSave(role.RID, nil, nil, ga, gi, save); err != nil {
 		return err
 	}
 	if err := sendAssets(s, p.st, role.RID); err != nil {
@@ -397,6 +428,9 @@ func (p *pfSvc) takeFloor(s *gateway.Session, req proto.Message) error {
 		var prize [][2]int64
 		for _, id := range pfCfg.events[pfEvtID(floor, st.Diff, pfBossLine, 1)].RewardList { // the boss table of the floor
 			prize = append(prize, pfRewardFor(id, int64(role.Lev))...)
+		}
+		if err := boostPlanesMedals(p.st, role, s.Now(), prize); err != nil {
+			return err
 		}
 		st.Loot = append(st.Loot, prize...)
 		if err := p.gain(s, role, prize); err != nil {

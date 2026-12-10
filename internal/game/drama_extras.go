@@ -35,6 +35,9 @@ const (
 	quickPrivilegeFree = 3
 	quickPrivilegeMore = 8
 	quickPrivilegeCost = 200
+	quickHolidayFree   = 1   // hd_fast_combat_free_time
+	quickHolidayMore   = 4   // hd_fast_combat_buy_time
+	quickHolidayCost   = 200 // hd_fast_combat_lose: diamond price after regular and privilege purchases
 )
 
 // quickLimit is how many quick battles the role may do today.
@@ -163,31 +166,47 @@ func RegisterDramaExtras(r *gateway.Router, st *store.Store) {
 		return refresh(s, role.RID)
 	})
 
-	quickState := func(s *gateway.Session, rid int64) (proto.Message, store.DramaDaily, error) {
-		dd, err := st.DramaDaily(rid, dayKey(s.Now()))
+	quickState := func(s *gateway.Session, role *store.Role) (proto.Message, store.DramaDaily, int64, error) {
+		now := s.Now()
+		dd, err := st.DramaDaily(role.RID, dayKey(now))
 		if err != nil {
-			return nil, dd, err
+			return nil, dd, 0, err
 		}
-		limit, err := quickLimit(st, rid, s.Now())
+		limit, err := quickLimit(st, role.RID, now)
 		if err != nil {
-			return nil, dd, err
+			return nil, dd, 0, err
 		}
-		num, paid, free := dd.Quick, int64(0), int64(0)
-		if limit > quickMaxPerDay { // the privilege: three free, then the paid ones counted apart
-			num, paid, free = min(dd.Quick, quickPrivilegeFree), max(dd.Quick-quickPrivilegeFree, 0), max(quickPrivilegeFree-dd.Quick, 0)
-		} else if dd.Quick == 0 {
-			free = 1
+		holiday, err := activityScoring(st, role, actSpeedFight, now)
+		if err != nil {
+			return nil, dd, 0, err
 		}
+		baseCount, extraUsed := dd.Quick, int64(0)
+		freeUses := int64(1)
+		privilege := limit > quickMaxPerDay
+		if privilege {
+			freeUses = quickPrivilegeFree
+		}
+		if holiday {
+			freeUses += quickHolidayFree
+			baseCount = max(0, dd.Quick-quickHolidayFree)
+			extraUsed = max(0, baseCount-limit)
+			limit += quickHolidayFree + quickHolidayMore
+		}
+		num, paid := min(baseCount, quickMaxPerDay), int64(0)
+		if privilege {
+			paid = min(quickPrivilegeMore, max(0, baseCount-quickPrivilegeFree))
+		}
+		free := max(0, freeUses-dd.Quick)
 		return proto.Message{"fast_combat_num": num, "fast_combat_max": quickMaxPerDay, "auto_num": dd.Sweep, "auto_num_max": autoNumMax,
-			"is_auto_combat": 0, "fast_combat_add_time": 0, "fast_combat_w_num": 0, "fast_combat_p_num": paid,
-			"fast_combat_free_num": free, "is_holiday": 0}, dd, nil
+			"is_auto_combat": 0, "fast_combat_add_time": 0, "fast_combat_w_num": extraUsed, "fast_combat_p_num": paid,
+			"fast_combat_free_num": free, "is_holiday": b2i(holiday)}, dd, limit, nil
 	}
 	r.Handle(13006, func(s *gateway.Session, _ proto.Message) error {
 		role := s.Role()
 		if role == nil {
 			return nil
 		}
-		m, _, err := quickState(s, role.RID)
+		m, _, _, err := quickState(s, role)
 		if err != nil {
 			return err
 		}
@@ -206,11 +225,7 @@ func RegisterDramaExtras(r *gateway.Router, st *store.Store) {
 		if d.MaxDunID < 10020 { // fast_combat_first: the first quick battle opens with this dungeon
 			return fail("通关指定关卡后开启快速作战")
 		}
-		_, dd, err := quickState(s, role.RID)
-		if err != nil {
-			return err
-		}
-		limit, err := quickLimit(st, role.RID, s.Now())
+		quick, dd, limit, err := quickState(s, role)
 		if err != nil {
 			return err
 		}
@@ -218,19 +233,25 @@ func RegisterDramaExtras(r *gateway.Router, st *store.Store) {
 			return fail("今日快速作战次数已用完")
 		}
 		spendA, spendI := map[int64]int64{}, map[int64]int64{}
-		// the first one of the day is free (three with the privilege); then a quick ticket if there is one, else gems
-		freeUses := int64(1)
-		if limit > quickMaxPerDay {
-			freeUses = quickPrivilegeFree
-		}
-		if dd.Quick >= freeUses {
+		if quick.Int("fast_combat_free_num") == 0 {
 			items, _ := st.RoleItems(role.RID)
 			if items[quickTicketItem] > 0 {
 				spendI[quickTicketItem] = 1
-			} else if limit > quickMaxPerDay {
-				spendA[3] = quickPrivilegeCost // asset 3: gems
 			} else {
-				spendA[3] = quickGemCost[dd.Quick]
+				baseLimit := limit
+				use := dd.Quick
+				if quick.Int("is_holiday") == 1 {
+					baseLimit -= quickHolidayFree + quickHolidayMore
+					use -= quickHolidayFree
+				}
+				switch {
+				case use >= baseLimit:
+					spendA[3] = quickHolidayCost
+				case baseLimit > quickMaxPerDay:
+					spendA[3] = quickPrivilegeCost
+				default:
+					spendA[3] = quickGemCost[use]
+				}
 			}
 		}
 		gain := minutesOf(hookRate(d), quickMinutes)
@@ -240,7 +261,14 @@ func RegisterDramaExtras(r *gateway.Router, st *store.Store) {
 		if err != nil {
 			return err
 		}
-		if err := st.DramaAction(role.RID, dayKey(s.Now()), 1, 0, limit, 0, spendA, spendI, gainA, gainI); err != nil {
+		now := s.Now()
+		var ready []proto.Message
+		err = st.DramaActionAndSave(role.RID, dayKey(now), 1, 0, limit, 0, spendA, spendI, gainA, gainI, func(scoped *store.Store) error {
+			updates, err := recordActivityEvent(scoped, role, now, questFastCombat, 1)
+			ready = updates
+			return err
+		})
+		if err != nil {
 			if errors.Is(err, store.ErrConflict) {
 				return fail("钻石不足或次数已用完")
 			}
@@ -252,7 +280,7 @@ func RegisterDramaExtras(r *gateway.Router, st *store.Store) {
 		if err := popup(s, role, hookPopupQuick, d.MaxDunID, quickMinutes*60, gain, before); err != nil {
 			return err
 		}
-		m, _, err := quickState(s, role.RID)
+		m, _, _, err := quickState(s, role)
 		if err != nil {
 			return err
 		}
@@ -262,7 +290,10 @@ func RegisterDramaExtras(r *gateway.Router, st *store.Store) {
 		if err := refresh(s, role.RID); err != nil {
 			return err
 		}
-		return questEvent(s, st, role.RID, questFastCombat, 1)
+		if err := pushActivityProgress(s, ready); err != nil {
+			return err
+		}
+		return questProgressEvent(s, st, role.RID, questFastCombat, 1)
 	})
 
 	r.Handle(13005, func(s *gateway.Session, req proto.Message) error {
@@ -310,7 +341,7 @@ func RegisterDramaExtras(r *gateway.Router, st *store.Store) {
 			return err
 		}
 		// 13006 carries today's sweep count, which the client keeps for the free/ticket decision
-		m, _, err := quickState(s, role.RID)
+		m, _, _, err := quickState(s, role)
 		if err != nil {
 			return err
 		}

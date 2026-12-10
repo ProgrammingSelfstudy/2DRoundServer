@@ -261,6 +261,12 @@ func TestArenateamMembers(t *testing.T) {
 	if r := b.waitFor(27221); r.Int("tid") != tid || len(r.Arr("arena_team_member")) != 2 {
 		t.Fatalf("details of the member: %v", r)
 	}
+	b.send(11211, proto.Message{"type": atFormation})
+	personal := b.waitFor(11211)
+	b.send(11212, proto.Message{"type": atFormation, "formation_type": 2, "hallows_id": 0, "pos_info": personal.Arr("pos_info")})
+	if r := b.waitFor(11212); r.Int("code") != 1 {
+		t.Fatalf("personal team-arena formation: %v", r)
+	}
 
 	// order and hidden member
 	a.send(27242, proto.Message{"pos_info": []proto.Message{{"rid": ra.RID, "sid": "symlf_1", "pos": 2, "is_hide": 0}, {"rid": rb.RID, "sid": "symlf_1", "pos": 1, "is_hide": 1}}})
@@ -268,7 +274,7 @@ func TestArenateamMembers(t *testing.T) {
 		t.Fatalf("order: %v", r)
 	}
 	a.send(27243, proto.Message{})
-	if r := a.waitFor(27243).Arr("arena_team_member"); r[0].Int("rid") != rb.RID || r[0].Int("is_hide") != 1 || r[1].Int("rid") != ra.RID {
+	if r := a.waitFor(27243).Arr("arena_team_member"); len(r) != 2 || r[0].Int("rid") != rb.RID || r[0].Int("is_hide") != 1 || r[0].Int("formation_type") != 2 || r[1].Int("rid") != ra.RID {
 		t.Fatalf("members in order: %v", r)
 	}
 	b.send(27242, proto.Message{"pos_info": []proto.Message{}})

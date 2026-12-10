@@ -42,7 +42,7 @@ func changeEquipment(st *store.Store, cmd uint16, sendBag func(*gateway.Session,
 			changes = []store.Equip{{Slot: eq.Slot, BaseID: base}}
 		}
 		hero, err := st.PartnerByID(role.RID, pid)
-		if errors.Is(err, store.ErrNotFound) || err == nil && h5 && !h5HeroEligible(hero.BID, hero.Star) {
+		if errors.Is(err, store.ErrNotFound) || err == nil && h5 && !visibleSessionPartner(s, st, *hero) {
 			if cmd == 11011 && pos != 0 {
 				return reply(0, "该位置没有装备")
 			}

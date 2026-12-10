@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math/rand"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -71,17 +72,19 @@ type redbagClaim struct {
 }
 
 type redbag struct {
-	ID     int64         `json:"id"`
-	GID    int64         `json:"gid"`
-	Kind   int64         `json:"kind"`
-	RID    int64         `json:"rid"`
-	Name   string        `json:"name"`
-	Face   int64         `json:"face"`
-	Post   int           `json:"post"`
-	Val    int64         `json:"val"`
-	Max    int64         `json:"max"`
-	Sent   int64         `json:"sent"`
-	Claims []redbagClaim `json:"claims"`
+	ID        int64         `json:"id"`
+	GID       int64         `json:"gid"`
+	Kind      int64         `json:"kind"`
+	RID       int64         `json:"rid"`
+	Name      string        `json:"name"`
+	Face      int64         `json:"face"`
+	Post      int           `json:"post"`
+	Val       int64         `json:"val"`
+	Max       int64         `json:"max"`
+	Sent      int64         `json:"sent"`
+	Claims    []redbagClaim `json:"claims"`
+	TrialSent bool          `json:"trial_sent,omitempty"`
+	TrialBest int64         `json:"trial_best,omitempty"`
 }
 
 type redbagBook struct {
@@ -105,6 +108,51 @@ func (b *redbag) left() (val, shares int64) {
 		val -= c.Val
 	}
 	return val, b.Max - int64(len(b.Claims))
+}
+
+func (b *redbag) trialBest(now time.Time) int64 {
+	if len(b.Claims) == 0 || (int64(len(b.Claims)) < b.Max && now.Unix() < b.Sent+redbagLife) {
+		return 0
+	}
+	best := b.Claims[0]
+	for _, claim := range b.Claims[1:] {
+		if claim.Val > best.Val {
+			best = claim
+		}
+	}
+	return best.RID
+}
+
+func (b *redbag) recordTrials(st *store.Store, realm string, now time.Time) error {
+	event := realm + "." + strconv.FormatInt(b.ID, 10)
+	if !b.TrialSent && redbagAsset(redbagCfg[b.Kind].Assets) == 3 {
+		if err := st.RecordTrialAmount(b.RID, "redbagDiamonds", event, b.Val); err != nil {
+			return err
+		}
+		b.TrialSent = true
+	}
+	if best := b.trialBest(now); b.TrialBest == 0 && best > 0 {
+		if err := st.RecordTrialEvent(best, "redbagBest", event); err != nil {
+			return err
+		}
+		b.TrialBest = best
+	}
+	return nil
+}
+
+// Preserve final results before removing old bags from the shared book.
+func saveRedbagBook(st *store.Store, realm string, book *redbagBook, now time.Time) error {
+	visible := book.Bags[:0]
+	for _, bag := range book.Bags {
+		if err := bag.recordTrials(st, realm, now); err != nil {
+			return err
+		}
+		if bag.Sent+redbagKeep > now.Unix() {
+			visible = append(visible, bag)
+		}
+	}
+	book.Bags = visible
+	return st.SaveGlobal(realm, redbagModule, book)
 }
 
 func (b *redbag) claimedBy(rid int64) bool {
@@ -134,8 +182,8 @@ func (g *GuildService) loadRedbags(now time.Time) (*redbagBook, error) {
 }
 
 func loadRedbagBook(st *store.Store, srvID string, now time.Time) (*redbagBook, error) {
-	b := &redbagBook{}
-	if _, err := st.LoadGlobal(srvID, redbagModule, b); err != nil {
+	b, err := storedRedbagBook(st, srvID)
+	if err != nil {
 		return nil, err
 	}
 	keep := b.Bags[:0]
@@ -146,6 +194,28 @@ func loadRedbagBook(st *store.Store, srvID string, now time.Time) (*redbagBook, 
 	}
 	b.Bags = keep
 	return b, nil
+}
+
+func storedRedbagBook(st *store.Store, realm string) (*redbagBook, error) {
+	book := &redbagBook{}
+	_, err := st.LoadGlobal(realm, redbagModule, book)
+	return book, err
+}
+
+func readRedbagTrials(st *store.Store, role *store.Role, now time.Time, values map[string]int64) error {
+	book, err := storedRedbagBook(st, role.SrvID)
+	if err != nil {
+		return err
+	}
+	for _, bag := range book.Bags {
+		if bag.RID == role.RID && redbagAsset(redbagCfg[bag.Kind].Assets) == 3 && !bag.TrialSent {
+			values["trial.redbagDiamonds"] += bag.Val
+		}
+		if bag.trialBest(now) == role.RID && bag.TrialBest == 0 {
+			values["trial.redbagBest"]++
+		}
+	}
+	return nil
 }
 
 func (g *GuildService) redbagDay(rid int64, now time.Time) (*redbagDay, error) {
@@ -256,7 +326,7 @@ func (g *GuildService) registerRedbag(r *gateway.Router) {
 				refusal = "该红包今日发放次数已达上限"
 				return nil
 			}
-			book, err := loadRedbagBook(tx, g.SrvID, s.Now())
+			book, err := storedRedbagBook(tx, g.SrvID)
 			if err != nil {
 				return err
 			}
@@ -273,7 +343,7 @@ func (g *GuildService) registerRedbag(r *gateway.Router) {
 			book.Next++
 			b = &redbag{ID: book.Next, GID: gd.GID, Kind: kind.ID, RID: role.RID, Name: role.Name, Face: face, Post: m.Post, Val: kind.Val, Max: kind.Num, Sent: s.Now().Unix()}
 			book.Bags = append(book.Bags, b)
-			if err := tx.SaveGlobal(g.SrvID, redbagModule, book); err != nil {
+			if err := saveRedbagBook(tx, g.SrvID, book, s.Now()); err != nil {
 				return err
 			}
 			d.Sent++
@@ -326,12 +396,12 @@ func (g *GuildService) registerRedbag(r *gateway.Router) {
 		var val, recvCount int64
 		refusal := ""
 		err = g.Store.AdminTransaction(func(tx *store.Store) error {
-			book, err := loadRedbagBook(tx, g.SrvID, s.Now())
+			book, err := storedRedbagBook(tx, g.SrvID)
 			if err != nil {
 				return err
 			}
 			for _, x := range book.Bags {
-				if x.ID == req.Int("id") && x.GID == gd.GID {
+				if x.ID == req.Int("id") && x.GID == gd.GID && x.Sent+redbagKeep > s.Now().Unix() {
 					b = x
 				}
 			}
@@ -370,7 +440,7 @@ func (g *GuildService) registerRedbag(r *gateway.Router) {
 				face = store.DefaultFaceID
 			}
 			b.Claims = append(b.Claims, redbagClaim{RID: role.RID, SrvID: role.SrvID, Name: role.Name, Face: face, Post: m.Post, Val: val, Time: s.Now().Unix()})
-			if err := tx.SaveGlobal(g.SrvID, redbagModule, book); err != nil {
+			if err := saveRedbagBook(tx, g.SrvID, book, s.Now()); err != nil {
 				return err
 			}
 			d.Recv++

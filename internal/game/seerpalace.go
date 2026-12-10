@@ -201,7 +201,16 @@ func RegisterSeerpalace(r *gateway.Router, st *store.Store) {
 		}
 		gainA, gainI := map[int64]int64{}, map[int64]int64{}
 		splitGains(got, 1, gainA, gainI)
-		if err := st.Exchange(role.RID, spendA, spendI, gainA, gainI); err != nil {
+		var ready []proto.Message
+		var save func(*store.Store) error
+		if gid < seerScoreFirst {
+			save = func(scoped *store.Store) error {
+				updates, err := recordActivityEvent(scoped, role, s.Now(), evtSeerDraw, 1)
+				ready = updates
+				return err
+			}
+		}
+		if err := st.ExchangeAndSave(role.RID, spendA, spendI, gainA, gainI, save); err != nil {
 			if errors.Is(err, store.ErrConflict) {
 				return nil
 			}
@@ -212,6 +221,9 @@ func RegisterSeerpalace(r *gateway.Router, st *store.Store) {
 			rewards = append(rewards, proto.Message{"base_id": x.ID, "num": x.Amount})
 		}
 		if err := s.Send(23213, proto.Message{"group_id": gid, "rewards": rewards}); err != nil {
+			return err
+		}
+		if err := pushActivityProgress(s, ready); err != nil {
 			return err
 		}
 		if err := sendAssets(s, st, role.RID); err != nil {

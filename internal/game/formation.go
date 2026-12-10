@@ -79,7 +79,14 @@ func h5FormationTeamOf(st *store.Store, rid, kind int64) (formationTeam, error) 
 	if err != nil {
 		return formationTeam{}, err
 	}
-	heroes = playablePartners(heroes, true)
+	if kind == formDrama || kind == atFormation {
+		heroes, err = rolePlayablePartners(st, rid, heroes, true)
+		if err != nil {
+			return formationTeam{}, err
+		}
+	} else {
+		heroes = playablePartners(heroes, true)
+	}
 	team := formationTeam{form: store.Formation{Type: kind, FormationType: 1}, byID: partnersByID(heroes)}
 	if saved != nil {
 		team.form.FormationType, team.form.HallowsID = saved.FormationType, saved.HallowsID
@@ -231,7 +238,7 @@ func RegisterFormation(r *gateway.Router, st *store.Store) {
 				if err != nil {
 					return err
 				}
-				if !h5HeroEligible(hero.BID, hero.Star) {
+				if !h5HeroEligible(hero.BID, hero.Star) && !((typ == formDrama || typ == atFormation) && sessionOriginalHero(s, st, hero.BID)) {
 					return reply(0, "只能上阵五星及以上英雄")
 				}
 			}

@@ -187,9 +187,9 @@ func TestPaddedClientPathsAreAccepted(t *testing.T) {
 func TestServerListComesFromDatabase(t *testing.T) {
 	s, ts := newTestServer(t)
 	s.Store.UpsertServer(store.Server{SrvID: "symlf_1", Name: "一区", Platform: "symlf", ZoneID: 1, Host: "10.0.0.5", Port: 8800, Status: 1, IsRecommend: true, GroupID: 1})
-	s.Store.UpsertServer(store.Server{SrvID: "symlf_2", Name: "二区", Platform: "symlf", ZoneID: 2, Host: "10.0.0.6", Port: 8801, Status: 0, MainSrvID: "symlf_1", GroupID: 1})
+	s.Store.UpsertServer(store.Server{SrvID: "symlf_2", Name: "二区", Platform: "symlf", ZoneID: 2, Host: "10.0.0.6", Port: 8801, WSURL: "ws://10.0.0.6:8802/ws", Status: 0, MainSrvID: "symlf_1", GroupID: 1})
 	_, body := get(t, "GET", ts.URL+"/api/serverlist?account=a")
-	for _, want := range []string{`name="一区"`, `name="二区"`, `ip="10.0.0.6"`, "port=8801", "is_maintain=true", "main_zone_id=1", "default_zone={srv_id=\"symlf_1\""} {
+	for _, want := range []string{`name="一区"`, `name="二区"`, `ip="10.0.0.6"`, `ws_url="ws://10.0.0.6:8802/ws"`, "port=8801", "is_maintain=true", "main_zone_id=1", "default_zone={srv_id=\"symlf_1\""} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %s in %s", want, body)
 		}

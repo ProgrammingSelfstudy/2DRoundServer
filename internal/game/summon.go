@@ -240,11 +240,22 @@ func RegisterSummon(r *gateway.Router, st *store.Store) {
 		if !allowed {
 			return nil
 		}
+		tutorial := false
+		if gid == 100 && times == 1 && kind == summonFree {
+			opening, err := st.Onboarding(role.RID)
+			if err != nil {
+				return err
+			}
+			tutorial = opening.Phase == store.OnboardingRecruit
+			if tutorial && opening.Summoned {
+				return s.Send(23201, tutorialDraw().message(gid, times, 0))
+			}
+		}
 		buys, err := st.HeroSlotBuys(role.RID)
 		if err != nil {
 			return err
 		}
-		res := store.SummonResult{SpendAssets: map[int64]int64{}, SpendItems: map[int64]int64{}, GainAssets: map[int64]int64{}, Capacity: heroSlotCapacity(buys)}
+		res := store.SummonResult{SpendAssets: map[int64]int64{}, SpendItems: map[int64]int64{}, GainAssets: map[int64]int64{}, Capacity: heroSlotCapacity(buys), Onboarding: tutorial}
 		now := s.Now()
 		if kind == summonFree {
 			free, err := freeLeft(now, role.RID, gid)
@@ -266,8 +277,19 @@ func RegisterSummon(r *gateway.Router, st *store.Store) {
 		for _, h := range g.HeroGain { // points for every draw, paid with 10302 and not listed
 			res.GainAssets[h[0]] += h[1] * times
 		}
+		var ready []proto.Message
+		if gid == 300 {
+			res.SaveProgress = func(scoped *store.Store) error {
+				updates, err := recordActivityEvent(scoped, role, now, evtAdvancedDraw, times)
+				ready = updates
+				return err
+			}
+		}
 		var draws summonDrawResults
-		if h5 && gid == 300 {
+		if tutorial {
+			draws = tutorialDraw()
+			res.Seeds = []store.PartnerSeed{{BID: onboardingRecruitHero, Star: partnerTable[onboardingRecruitHero].InitStar}}
+		} else if h5 && gid == 300 {
 			res.AdvancedDraw = func(misses int) ([]store.PartnerSeed, map[int64]int64, int, error) {
 				return h5Advanced.draw(misses, times, &draws)
 			}
@@ -278,8 +300,34 @@ func RegisterSummon(r *gateway.Router, st *store.Store) {
 				}
 			}
 		}
+		if gid == 100 || gid == 200 {
+			var fiveStars int64
+			for _, seed := range res.Seeds {
+				if seed.Star == 5 {
+					fiveStars++
+				}
+			}
+			if fiveStars > 0 {
+				measure := "normalFiveStar"
+				if gid == 200 {
+					measure = "friendFiveStar"
+				}
+				res.SaveProgress = func(scoped *store.Store) error {
+					return scoped.AddTrialProgress(role.RID, measure, fiveStars)
+				}
+			}
+		}
 		heroes, err := st.Summon(role.RID, res)
 		if err != nil {
+			if tutorial && errors.Is(err, store.ErrConflict) {
+				opening, readErr := st.Onboarding(role.RID)
+				if readErr != nil {
+					return readErr
+				}
+				if opening.Summoned {
+					return s.Send(23201, draws.message(gid, times, 0))
+				}
+			}
 			if errors.Is(err, errSummonRewardUnavailable) {
 				return s.Send(12741, proto.Message{"msg": summonRewardUnavailable})
 			}
@@ -313,6 +361,9 @@ func RegisterSummon(r *gateway.Router, st *store.Store) {
 			return err
 		}
 		if err := sendSummonedPartners(s, h5, heroes); err != nil {
+			return err
+		}
+		if err := pushActivityProgress(s, ready); err != nil {
 			return err
 		}
 		if err := questEvent(s, st, role.RID, evtRecruit, times); err != nil {
@@ -349,6 +400,14 @@ var summonHeroShards = func() map[int64]sellGain {
 type summonDrawResults struct {
 	rewards, bids, chips []proto.Message
 	remaining            int
+}
+
+func tutorialDraw() summonDrawResults {
+	return summonDrawResults{
+		bids:      []proto.Message{{"partner_bid": onboardingRecruitHero, "init_star": partnerTable[onboardingRecruitHero].InitStar}},
+		rewards:   []proto.Message{{"base_id": 24201, "num": 1}},
+		remaining: 10,
+	}
 }
 
 func (draws *summonDrawResults) addHero(result *store.SummonResult, h5 bool, bid, fallbackCard int64) bool {

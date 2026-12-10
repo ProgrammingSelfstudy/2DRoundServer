@@ -143,8 +143,10 @@ func TestLimitExerciseWeekTurnMailsBoxAndMovesDifficulty(t *testing.T) {
 	e, c, role, _ := leEnv(t)
 	c.send(25410, proto.Message{})
 	c.waitFor(25410)
+	c.settle() // the info reply precedes saving the initialized week
 	st := e.leState(t, role)
-	st.Week, st.Order, st.Diff = homeWeek(time.Now())-7, 11, 2 // ten levels cleared last week, box not taken
+	lastWeek := homeWeek(time.Unix(0, e.clk.Load()).AddDate(0, 0, -7))
+	st.Week, st.Order, st.Diff = lastWeek, 11, 2 // ten levels cleared last week, box not taken
 	if err := e.st.SaveState(role.RID, leModule, st); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +155,7 @@ func TestLimitExerciseWeekTurnMailsBoxAndMovesDifficulty(t *testing.T) {
 	if b.Int("difficulty") != 2 || b.Int("order") != 1 || b.Int("status") != 0 {
 		t.Fatalf("new week: %v", b)
 	}
+	c.settle()
 	mails, err := e.st.MailsForRole(role)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +171,7 @@ func TestLimitExerciseWeekTurnMailsBoxAndMovesDifficulty(t *testing.T) {
 	}
 	// a week with the down area not cleared goes a difficulty down
 	st = e.leState(t, role)
-	st.Week, st.Order, st.Diff = homeWeek(time.Now())-7, 3, 2
+	st.Week, st.Order, st.Diff = lastWeek, 3, 2
 	if err := e.st.SaveState(role.RID, leModule, st); err != nil {
 		t.Fatal(err)
 	}

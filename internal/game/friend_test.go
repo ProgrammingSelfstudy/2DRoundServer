@@ -357,8 +357,22 @@ func TestStaleSessionsAreMarkedOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := e.st.RoleByID(b.RID)
+	if err := e.st.EnsureServer(store.Server{SrvID: "symlf_2", Name: "二区", Status: 1}); err != nil {
+		t.Fatal(err)
+	}
+	account, err := e.st.CreateAccount(store.PlatformH5, "remote-player", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := e.st.CreateRole(account.ID, "symlf_2", "在线玩家", 1, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.TouchRoleLogin(remote.RID); err != nil {
+		t.Fatal(err)
+	}
 
-	n, err := e.st.MarkStaleSessionsOffline()
+	n, err := e.st.MarkStaleSessionsOffline(a.SrvID)
 	if err != nil || n != 1 {
 		t.Fatalf("fixed %d roles (%v), want only the one that never logged out", n, err)
 	}
@@ -368,7 +382,10 @@ func TestStaleSessionsAreMarkedOffline(t *testing.T) {
 	if got, _ := e.st.RoleByID(b.RID); got.LastLogoutAt != before.LastLogoutAt {
 		t.Fatalf("a proper logout was changed: %+v -> %+v", before, got)
 	}
-	if n, _ := e.st.MarkStaleSessionsOffline(); n != 0 { // nothing left to fix
+	if got, _ := e.st.RoleByID(remote.RID); got.LastLogoutAt != 0 {
+		t.Fatalf("a different realm's online role was changed: %+v", got)
+	}
+	if n, _ := e.st.MarkStaleSessionsOffline(a.SrvID); n != 0 { // nothing left to fix
 		t.Fatalf("second run fixed %d", n)
 	}
 }

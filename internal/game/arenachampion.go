@@ -35,7 +35,8 @@ const (
 	champStep32         = 32
 	champStep4          = 4
 	champScoreRnds      = 6
-	champRounds         = 11 // 6 selection, 3 of the groups, 2 of the last four
+	champRounds         = 11              // 6 selection, 3 of the groups, 2 of the last four
+	weeklyChampRounds   = champRounds + 1 // the weekly event also runs a third-place match
 	champWinPoints      = 100
 	champStartHour      = 21
 	champStartMin       = 5
@@ -79,7 +80,7 @@ var champOffsets = func() []int64 {
 	sReady, sGuess, sFight := champCfg.num("time_score_ready"), champCfg.num("time_score_guess"), champCfg.num("time_score_fight")
 	var out []int64
 	var at int64
-	for i := 0; i < champRounds; i++ {
+	for i := 0; i < weeklyChampRounds; i++ {
 		out = append(out, at)
 		if i < champScoreRnds {
 			at += sReady + sGuess + sFight
@@ -155,10 +156,10 @@ type champEvent struct {
 	Done    bool
 	Entries []champEntrant
 	Rounds  [][]champMatch
-	Paired  [champRounds]bool
-	Locked  [champRounds]bool
-	Applied [champRounds]bool
-	Guess   [champRounds]int
+	Paired  [weeklyChampRounds]bool
+	Locked  [weeklyChampRounds]bool
+	Applied [weeklyChampRounds]bool
+	Guess   [weeklyChampRounds]int
 	Groups  [champGroups][14]int // slots 1-14 of a group, -1 empty
 	Top4    [7]int               // slots 1-7 of the last four, -1 empty
 	Bets    map[int64][]champBet
@@ -171,7 +172,9 @@ type champState struct {
 	Last []champTop
 }
 
-type champRole struct{ Best int64 }
+type champRole struct {
+	Best, TrialLast, TrialPlayed, TrialTop64, TrialTop32, TrialTop8 int64
+}
 
 type champSvc struct {
 	st     *store.Store
@@ -284,6 +287,22 @@ func RegisterCrossChampion(r *gateway.Router, db *store.Store, hub *gateway.Hub)
 				break
 			}
 			rows = append(rows, store.ArenaRow{RID: cr.RID, Score: cr.Score})
+		}
+		if len(rows) == n {
+			return rows, nil
+		}
+		h5, err := db.H5ArenaTrialTop(srv, peakOpenLevel, n)
+		if err != nil {
+			return nil, err
+		}
+		seen := make(map[int64]bool, len(rows))
+		for _, row := range rows {
+			seen[row.RID] = true
+		}
+		for _, row := range h5 {
+			if !seen[row.RID] && len(rows) < n {
+				rows = append(rows, row)
+			}
 		}
 		return rows, nil
 	}
@@ -446,6 +465,20 @@ func (c *champSvc) onDay(w time.Weekday) bool {
 
 func champLength() int64 { return champOffsets[champRounds] }
 
+func (c *champSvc) roundCount() int {
+	if c.cross {
+		return weeklyChampRounds
+	}
+	return champRounds
+}
+
+func (ev *champEvent) roundCount() int {
+	if len(ev.Rounds) == weeklyChampRounds {
+		return weeklyChampRounds
+	}
+	return champRounds
+}
+
 // champEndShown is when the "match is over" shows give way to "not open": the end of the day after the match.
 func champEndShown(t0 int64) int64 {
 	day := dayStart(time.Unix(t0, 0).In(dayZone))
@@ -462,7 +495,7 @@ func (c *champSvc) load(srv string, now time.Time) (*champState, bool, error) {
 	}
 	dirty, finished := false, false
 	last, _ := c.eventAt(now)
-	if last != 0 && now.Unix() <= last+champLength()+champGrace && (stt.Ev == nil || stt.Ev.T0 != last) {
+	if last != 0 && now.Unix() <= last+champOffsets[c.roundCount()]+champGrace && (stt.Ev == nil || stt.Ev.T0 != last) {
 		if stt.Ev != nil && !stt.Ev.Done && !stt.Ev.Skip {
 			if _, err := c.advance(srv, stt, time.Unix(1<<40, 0)); err != nil {
 				return nil, false, err
@@ -541,7 +574,7 @@ func (c *champSvc) newEvent(srv string, t0 int64) (*champEvent, error) {
 	for s := range ev.Top4 {
 		ev.Top4[s] = -1
 	}
-	ev.Rounds = make([][]champMatch, champRounds)
+	ev.Rounds = make([][]champMatch, c.roundCount())
 	return ev, nil
 }
 
@@ -550,8 +583,8 @@ func (c *champSvc) newEvent(srv string, t0 int64) (*champEvent, error) {
 func (c *champSvc) advance(srv string, stt *champState, now time.Time) (bool, error) {
 	ev := stt.Ev
 	changed := false
-	for i := 0; i < champRounds; i++ {
-		start, _, _, end := champTimes(ev.T0, i)
+	for i := 0; i < ev.roundCount(); i++ {
+		start, _, fight, end := champTimes(ev.T0, i)
 		if now.Unix() < start {
 			break
 		}
@@ -560,6 +593,9 @@ func (c *champSvc) advance(srv string, stt *champState, now time.Time) (bool, er
 			ev.Paired[i], changed = true, true
 		}
 		lock := start + c.readyOf(i)
+		if c.cross && ev.roundCount() == weeklyChampRounds {
+			lock = fight // no outcome or replay exists while the weekly round can still be picked
+		}
 		if now.Unix() >= lock && !ev.Locked[i] {
 			c.duels(ev, i, min(now.Unix(), end))
 			ev.Locked[i], changed = true, true
@@ -569,7 +605,7 @@ func (c *champSvc) advance(srv string, stt *champState, now time.Time) (bool, er
 			ev.Applied[i], changed = true, true
 		}
 	}
-	if ev.Applied[champRounds-1] && !ev.Done {
+	if ev.Applied[ev.roundCount()-1] && !ev.Done {
 		if err := c.finish(srv, stt); err != nil {
 			return changed, err
 		}
@@ -674,6 +710,15 @@ func (c *champSvc) pair(ev *champEvent, i int) {
 		}
 	case i == champScoreRnds+3:
 		*rnd = append(*rnd, champMatch{Step: champStep4, Round: 1, Pos: 1, A: ev.Top4[0], B: ev.Top4[1]}, champMatch{Step: champStep4, Round: 1, Pos: 3, A: ev.Top4[2], B: ev.Top4[3]})
+	case i == champRounds:
+		semis := ev.Rounds[champScoreRnds+3]
+		loser := func(m champMatch) int {
+			if m.Ret == 1 {
+				return m.B
+			}
+			return m.A
+		}
+		*rnd = append(*rnd, champMatch{Step: champStep4, Round: 3, Pos: 9, A: loser(semis[0]), B: loser(semis[1])})
 	default:
 		*rnd = append(*rnd, champMatch{Step: champStep4, Round: 2, Pos: 5, A: ev.Top4[4], B: ev.Top4[5]})
 	}
@@ -771,7 +816,7 @@ func (c *champSvc) duels(ev *champEvent, i int, now int64) {
 			m.Ret = 2
 		case len(b.Lineup) == 0:
 			m.Ret = 1
-		case !a.Robot || !b.Robot:
+		case !a.Robot || !b.Robot || c.cross && j == ev.Guess[i] && ev.roundCount() == weeklyChampRounds:
 			if !c.fight(m, a, b, rng, now) {
 				m.Ret = c.roll(a, b, rng)
 			}
@@ -865,6 +910,10 @@ func (c *champSvc) apply(ev *champEvent, i int) {
 		ev.Entries[m.A].Fights++
 		ev.Entries[m.B].Fights++
 		ev.Entries[w].Wins++
+		if i == champRounds {
+			ev.Entries[w].Rank, ev.Entries[l].Rank = 3, 4
+			continue
+		}
 		if m.Step == champStepScore {
 			ev.Entries[w].Points += champWinPoints
 			continue
@@ -883,7 +932,7 @@ func (c *champSvc) apply(ev *champEvent, i int) {
 			ev.Top4[6] = w
 		}
 	}
-	if i >= champScoreRnds {
+	if i >= champScoreRnds && i < champRounds {
 		c.rerank(ev, i)
 	}
 	for rid, bets := range ev.Bets {
@@ -985,9 +1034,16 @@ func (c *champSvc) finish(srv string, stt *champState) error {
 		}
 		if role.Best == 0 || e.Rank < role.Best {
 			role.Best = e.Rank
-			if err := c.st.SaveState(e.RID, c.module, role); err != nil {
-				return err
-			}
+		}
+		if e.Rank > 0 && role.TrialLast != ev.T0 {
+			role.TrialLast = ev.T0
+			role.TrialPlayed++
+			role.TrialTop64 += int64(b2i(e.Rank <= 64))
+			role.TrialTop32 += int64(b2i(e.Rank <= 32))
+			role.TrialTop8 += int64(b2i(e.Rank <= 8))
+		}
+		if err := c.st.SaveState(e.RID, c.module, role); err != nil {
+			return err
 		}
 	}
 	for rid, ch := range ev.Chips { // the ones who only watched and bet
@@ -1000,6 +1056,27 @@ func (c *champSvc) finish(srv string, stt *champState) error {
 			return err
 		}
 		ch.Have = 0
+	}
+	if !c.cross || ev.roundCount() == weeklyChampRounds {
+		measure := "champPerfectPick"
+		if c.cross {
+			measure = "weeklyPerfectPick"
+		}
+		for rid, bets := range ev.Bets {
+			correct := map[int64]bool{}
+			for _, bet := range bets {
+				if bet.Paid && bet.Round >= 0 && bet.Round < int64(len(ev.Rounds)) &&
+					bet.Match >= 0 && bet.Match < int64(len(ev.Rounds[bet.Round])) && ev.Rounds[bet.Round][bet.Match].Ret == bet.Side &&
+					(!c.cross || ev.Rounds[bet.Round][bet.Match].Replay > 0) {
+					correct[bet.Round] = true
+				}
+			}
+			if len(correct) == ev.roundCount() {
+				if err := c.st.RecordTrialEvent(rid, measure, itoa64(ev.T0)); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	ev.Done = true
 	return nil

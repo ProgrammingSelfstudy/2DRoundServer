@@ -59,6 +59,9 @@ type advState struct {
 	Skills                 map[int64]advSkillHold
 	Buffs                  []int64
 	Kills                  int64
+	TrialGuardKills        int64
+	TrialGuessWins         int64
+	HighestFloor           int64
 	BoxTaken               map[int64]bool
 	LastNum                int64 // the buff of the last round (99: none)
 	Shop                   []advGood
@@ -113,6 +116,7 @@ func (st *advState) room(id int64) *advRoom {
 func (st *advState) buildFloor(floor int64) {
 	rng := newRng()
 	st.Floor, st.Boss, st.PassNum, st.LastRoom = floor, false, 0, advDoorRoom
+	st.HighestFloor = max(st.HighestFloor, floor)
 	st.Gains = map[int64]int64{}
 	st.Rooms = st.Rooms[:0]
 	bag, tiles := advRoomBag(rng), advTerrain(floor)
@@ -737,6 +741,8 @@ func (a *adv) doGuard(s *gateway.Session, role *store.Role, st *advState, r *adv
 					st.Boss = true
 					st.PassID = max(st.PassID, st.Floor)
 					r.Evt = advEventID(st.Floor, 99999)
+				} else {
+					st.TrialGuardKills++
 				}
 			} else {
 				r.HPPer = max(foePer, 1)
@@ -805,6 +811,9 @@ func (a *adv) doGuess(s *gateway.Session, role *store.Role, st *advState, r *adv
 	}
 	if err := a.roomGain(s, role, st, [][2]int64{{stake[0], back}}); err != nil {
 		return err
+	}
+	if ret == 1 {
+		st.TrialGuessWins++
 	}
 	if err := s.Send(20621, proto.Message{"sel_val": finger, "ret_val": opp, "ret": ret, "items": itemMessages([][2]int64{{stake[0], back}})}); err != nil {
 		return err
@@ -1104,6 +1113,7 @@ func (a *adv) useSkill(s *gateway.Session, req proto.Message) error {
 			}
 			r.HPPer = 0
 			st.Kills++
+			st.TrialGuardKills++
 			if err := a.finish(s, st, r); err != nil {
 				return err
 			}

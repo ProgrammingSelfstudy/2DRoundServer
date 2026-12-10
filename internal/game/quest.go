@@ -115,10 +115,16 @@ func questRecord(st *store.Store, rid, day int64, label string, n int64) ([]int6
 
 // questEvent counts an event and pushes the changed quests (10403) to the player.
 func questEvent(s *gateway.Session, st *store.Store, rid int64, label string, n int64) error {
-	lifeCount(st, rid, label, n)
 	if err := activityEvent(s, st, rid, label, n); err != nil {
 		return err
 	}
+	return questProgressEvent(s, st, rid, label, n)
+}
+
+// questProgressEvent updates the quests after an action has recorded its activity
+// progress, which some actions commit with their cost and reward.
+func questProgressEvent(s *gateway.Session, st *store.Store, rid int64, label string, n int64) error {
+	lifeCount(st, rid, label, n)
 	if err := sevenGoalEvent(s, st, s.Role(), label, n, true); err != nil {
 		return err
 	}

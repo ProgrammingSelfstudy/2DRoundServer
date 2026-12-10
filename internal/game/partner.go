@@ -71,6 +71,17 @@ func starterSeedsFor(platform string, sex int) []store.PartnerSeed {
 
 // starterGrant gives the role its starter hero once, chosen by the platform of its account.
 func starterGrant(st *store.Store, role *store.Role) (bool, error) {
+	original, err := hasOriginalOnboarding(st, role.RID)
+	if err != nil || original && role.Renamed == 0 {
+		return false, err
+	}
+	if original {
+		sex := role.Sex
+		if role.Sex == 0 {
+			sex = 2 // compatibility with earlier H5 naming windows
+		}
+		return st.GrantOnboardingStarter(role.RID, starterSeeds(sex)[0])
+	}
 	return st.GrantStarterPartnersBy(role.RID, func(platform string) []store.PartnerSeed { return starterSeedsFor(platform, role.Sex) })
 }
 
@@ -194,7 +205,11 @@ func sendPartnerRoster(s *gateway.Session, st *store.Store, rid int64, cmd uint1
 	if err != nil {
 		return err
 	}
-	return s.Send(cmd, proto.Message{"sort_type": 0, "num": heroSlotCapacity(buys), "buy_num": buys, "partners": partnerMessages(visiblePartners(heroes, isH5RoleSession(s)), nil)})
+	visible, err := rolePlayablePartners(st, rid, heroes, isH5RoleSession(s))
+	if err != nil {
+		return err
+	}
+	return s.Send(cmd, proto.Message{"sort_type": 0, "num": heroSlotCapacity(buys), "buy_num": buys, "partners": partnerMessages(visible, nil)})
 }
 
 // RegisterPartner registers the hero list (11000 full, 11025 brief) and the
@@ -202,19 +217,17 @@ func sendPartnerRoster(s *gateway.Session, st *store.Store, rid int64, cmd uint1
 // the starter heroes. The encoder sends only the fields a command's table has,
 // so one full message serves all three.
 func RegisterPartner(r *gateway.Router, st *store.Store) {
-	registerH5RosterPushFilters(r)
+	registerH5RosterPushFilters(r, st)
 	messages := func(rid int64, only map[int64]bool, h5 bool) ([]proto.Message, error) {
 		ps, err := st.PartnersOf(rid)
 		if err != nil {
 			return nil, err
 		}
-		msgs := make([]proto.Message, 0, len(ps))
-		for _, p := range ps {
-			if visiblePartner(p, h5) && (only == nil || only[p.PartnerID]) {
-				msgs = append(msgs, partnerMessage(p))
-			}
+		visible, err := rolePlayablePartners(st, rid, ps, h5)
+		if err != nil {
+			return nil, err
 		}
-		return msgs, nil
+		return partnerMessages(visible, only), nil
 	}
 	list := func(cmd uint16) gateway.Handler {
 		return func(s *gateway.Session, _ proto.Message) error {
@@ -295,7 +308,7 @@ func RegisterPartner(r *gateway.Router, st *store.Store) {
 		if err != nil {
 			return err
 		}
-		if !visiblePartner(*p, isH5RoleSession(s)) {
+		if !visibleSessionPartner(s, st, *p) {
 			return nil
 		}
 		m := partnerMessage(*p)

@@ -32,9 +32,41 @@ func playablePartners(heroes []store.Partner, h5 bool) []store.Partner {
 	return heroes
 }
 
+func rolePlayablePartners(st *store.Store, rid int64, heroes []store.Partner, h5 bool) ([]store.Partner, error) {
+	if !h5 {
+		return heroes, nil
+	}
+	original, err := hasOriginalOnboarding(st, rid)
+	if err != nil {
+		return nil, err
+	}
+	if !original {
+		return visiblePartners(heroes, true), nil
+	}
+	out := make([]store.Partner, 0, len(heroes))
+	for _, p := range heroes {
+		if h5HeroEligible(p.BID, p.Star) || originalOnboardingHero(p.BID) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func sessionOriginalHero(s *gateway.Session, st *store.Store, bid int64) bool {
+	if !originalOnboardingHero(bid) || s.Role() == nil {
+		return false
+	}
+	original, _ := hasOriginalOnboarding(st, s.Role().RID)
+	return original
+}
+
+func visibleSessionPartner(s *gateway.Session, st *store.Store, p store.Partner) bool {
+	return visiblePartner(p, isH5RoleSession(s)) || sessionOriginalHero(s, st, p.BID)
+}
+
 // The list handlers filter their query results. Apply the same star floor to
 // roster pushes, including changes sent by summons, resonance and admin grants.
-func registerH5RosterPushFilters(r *gateway.Router) {
+func registerH5RosterPushFilters(r *gateway.Router, st *store.Store) {
 	r.FilterSend(11001, func(s *gateway.Session, msg proto.Message) proto.Message {
 		if !isH5RoleSession(s) {
 			return msg
@@ -42,7 +74,7 @@ func registerH5RosterPushFilters(r *gateway.Router) {
 		partners := msg.Arr("partners")
 		visible := make([]proto.Message, 0, len(partners))
 		for _, p := range partners {
-			if h5HeroEligible(p.Int("bid"), int(p.Int("star"))) {
+			if h5HeroEligible(p.Int("bid"), int(p.Int("star"))) || sessionOriginalHero(s, st, p.Int("bid")) {
 				visible = append(visible, p)
 			}
 		}
@@ -52,7 +84,7 @@ func registerH5RosterPushFilters(r *gateway.Router) {
 		return proto.Message{"partners": visible}
 	})
 	r.FilterSend(11002, func(s *gateway.Session, msg proto.Message) proto.Message {
-		if isH5RoleSession(s) && !h5HeroEligible(msg.Int("bid"), int(msg.Int("star"))) {
+		if isH5RoleSession(s) && !h5HeroEligible(msg.Int("bid"), int(msg.Int("star"))) && !sessionOriginalHero(s, st, msg.Int("bid")) {
 			return nil
 		}
 		return msg

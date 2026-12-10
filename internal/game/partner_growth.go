@@ -94,7 +94,7 @@ func RegisterPartnerGrowth(r *gateway.Router, st *store.Store) {
 			return nil
 		}
 		h5 := isH5RoleSession(s)
-		if !visiblePartner(*p, h5) {
+		if !visibleSessionPartner(s, st, *p) {
 			return nil
 		}
 		if next, ok := growth.Brach[brachKey(partnerTable[p.BID], p.BreakLev+1)]; ok &&
@@ -118,7 +118,7 @@ func RegisterPartnerGrowth(r *gateway.Router, st *store.Store) {
 				return reply(0, "英雄不存在")
 			}
 			h5 := isH5RoleSession(s)
-			if !visiblePartner(*p, h5) {
+			if !visibleSessionPartner(s, st, *p) {
 				return reply(0, "英雄不存在")
 			}
 			heroes, err := st.PartnersOf(role.RID)

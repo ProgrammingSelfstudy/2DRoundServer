@@ -105,124 +105,151 @@ func (p *pfSvc) fightTile(s *gateway.Session, role *store.Role, st *pfState, t *
 	if err := reply(1, ""); err != nil {
 		return err
 	}
-	line, index, fighters, ft, left := t.Line, t.Index, pf.fighters, pf.formType, pf.left
+	run, event := st.RunStart, *t
 	return p.fights.begin(s, role, combatPlanes, pf.intro, pf.rounds, pf.won, func(s *gateway.Session, won bool) error {
-		return p.settleFight(s, line, index, fighters, ft, left, won)
+		return p.settleFight(s, run, event, pf.fighters, pf.formType, pf.left, won)
 	})
 }
 
-func (p *pfSvc) settleFight(s *gateway.Session, line, index int64, fighters []pfSlot, formType int64, left map[int64]int64, won bool) error {
-	return p.with(s, func(role *store.Role, st *pfState) error {
-		t := st.tile(line, index)
-		if t == nil {
-			return nil
+func (p *pfSvc) settleFight(s *gateway.Session, run int64, event pfTile, fighters []pfSlot, formType int64, left map[int64]int64, won bool) error {
+	role, st, err := p.load(s)
+	if err != nil || role == nil {
+		return err
+	}
+	line, index := event.Line, event.Index
+	t := st.tile(line, index)
+	if t == nil || t.Evt != event.Evt || st.RunStart != run || st.Done[tileKey(line, index)] {
+		return nil
+	}
+	e := pfCfg.events[t.Evt]
+	for _, sl := range fighters {
+		if h := p.heroOf(st, sl.Flag, sl.ID); h != nil {
+			h.HP = left[battleCell(formType, sl.Pos)]
 		}
-		e := pfCfg.events[t.Evt]
-		for _, sl := range fighters {
-			if h := p.heroOf(st, sl.Flag, sl.ID); h != nil {
-				h.HP = left[battleCell(formType, sl.Pos)]
-			}
+	}
+	var prize [][2]int64
+	result := int64(2)
+	if won {
+		result = 1
+		rate := int64(1000)
+		if rates := pfCfg.nums("planes_reward_rate"); st.Diff >= 1 && int(st.Diff) <= len(rates) {
+			rate = rates[st.Diff-1]
 		}
-		var prize [][2]int64
-		result := int64(2)
-		if won {
-			result = 1
-			rate := int64(1000)
-			if rates := pfCfg.nums("planes_reward_rate"); st.Diff >= 1 && int(st.Diff) <= len(rates) {
-				rate = rates[st.Diff-1]
-			}
-			for _, id := range e.RewardList {
-				for _, g := range pfRewardFor(id, int64(role.Lev)) {
-					prize = append(prize, [2]int64{g[0], g[1] * rate / 1000})
-				}
-			}
-			prize = append(prize, pairsOf(e.Reward)...)
-			if line == pfBossLine {
-				st.Cleared[strconv.FormatInt(st.Floor, 10)] = true
-				st.Points += pfBossPoints[st.Floor]
-			}
-			st.Loot = append(st.Loot, prize...)
-			if err := p.gain(s, role, prize); err != nil {
-				return err
+		for _, id := range e.RewardList {
+			for _, g := range pfRewardFor(id, int64(role.Lev)) {
+				prize = append(prize, [2]int64{g[0], g[1] * rate / 1000})
 			}
 		}
-		stats := []proto.Message{}
-		var dps, best, bestBID, bestLev, bestStar int64
-		all, _ := p.st.PartnersOf(role.RID)
-		for _, sl := range fighters {
-			h := p.heroOf(st, sl.Flag, sl.ID)
-			if h == nil {
-				continue
-			}
-			pp, ok := p.partnerOf(role, *h)
-			if !ok {
-				continue
-			}
-			_ = all
-			pw := partnerMessage(pp).Int("power")
-			stats = append(stats, proto.Message{"rid": role.RID, "srvid": role.SrvID, "id": h.PID, "bid": h.BID, "star": h.Star, "lev": h.Lev, "camp_type": partnerTable[h.BID].Camp,
-				"dps": pw, "cure": 0, "ext_data": []proto.Message{}, "be_hurt": 0})
-			dps += pw
-			if pw > best {
-				best, bestBID, bestLev, bestStar = pw, h.BID, h.Lev, h.Star
-			}
-		}
-		awards := []proto.Message{}
-		for _, g := range prize {
-			awards = append(awards, proto.Message{"bid": g[0], "num": g[1]})
-		}
-		send28608 := func() error {
-			return s.Send(28608, proto.Message{"result": result, "all_dps": dps, "best_partner": bestBID, "bid": bestBID, "lev": bestLev, "star": bestStar, "use_skin": 0,
-				"target_role_name": e.Name, "hurt_statistics": []proto.Message{{"type": 1, "partner_hurts": stats}}, "award_list": awards, "line": line, "index": index, "replay_id": 0})
-		}
-		if !won {
-			if err := send28608(); err != nil {
-				return err
-			}
-			if err := p.pushHP(s, st); err != nil {
-				return err
-			}
-			return s.Send(28606, proto.Message{"floor": st.Floor, "line": st.Line, "index": st.Index, "tile_list": st.tileList()})
-		}
-		st.Chosen[strconv.FormatInt(t.Line, 10)] = t.Index
-		// a won fight with a relic turns the tile into the relic event and the role stays where it is; the options come when the
-		// tile is asked (28600 action 0) and the role steps onto it when one is chosen (capture original-2026-10-27, 20-planes-afk)
-		relic := false
-		if q, ok := map[int64]int64{3021: 1, 3022: 2, 3023: 3}[e.Exchange]; ok {
-			if opts := p.relicOptions(st, q); len(opts) > 0 {
-				st.BuffOpts = opts
-				t.Evt = e.Exchange
-				relic = true
-			}
-		}
-		if !relic {
-			st.Line, st.Index = t.Line, t.Index
-			st.Done[tileKey(t.Line, t.Index)] = true
-		}
-		// the original, after the assets: for a boss the war order and the chest flag, then the tiles, the report and the hp of
-		// the heroes that fought (capture original-2026-10-27, 21-planes-afk-2)
+		prize = append(prize, pairsOf(e.Reward)...)
 		if line == pfBossLine {
-			if err := s.Send(28616, p.orderMessage(s, st)); err != nil {
-				return err
+			if st.Floor == 3 && !st.Cleared["3"] {
+				st.ThirdFloorClears++
 			}
-			if err := s.Send(28624, proto.Message{"is_can_reward": 1, "is_reward": b2i(st.Taken[strconv.FormatInt(st.Floor, 10)])}); err != nil {
-				return err
-			}
+			st.Cleared[strconv.FormatInt(st.Floor, 10)] = true
+			st.Points += pfBossPoints[st.Floor]
 		}
-		if err := s.Send(28606, proto.Message{"floor": st.Floor, "line": st.Line, "index": st.Index, "tile_list": st.tileList()}); err != nil {
+		if err := boostPlanesMedals(p.st, role, s.Now(), prize); err != nil {
+			return err
+		}
+		st.Loot = append(st.Loot, prize...)
+	}
+	stats := []proto.Message{}
+	var dps, best, bestBID, bestLev, bestStar int64
+	all, _ := p.st.PartnersOf(role.RID)
+	for _, sl := range fighters {
+		h := p.heroOf(st, sl.Flag, sl.ID)
+		if h == nil {
+			continue
+		}
+		pp, ok := p.partnerOf(role, *h)
+		if !ok {
+			continue
+		}
+		_ = all
+		pw := partnerMessage(pp).Int("power")
+		stats = append(stats, proto.Message{"rid": role.RID, "srvid": role.SrvID, "id": h.PID, "bid": h.BID, "star": h.Star, "lev": h.Lev, "camp_type": partnerTable[h.BID].Camp,
+			"dps": pw, "cure": 0, "ext_data": []proto.Message{}, "be_hurt": 0})
+		dps += pw
+		if pw > best {
+			best, bestBID, bestLev, bestStar = pw, h.BID, h.Lev, h.Star
+		}
+	}
+	awards := []proto.Message{}
+	for _, g := range prize {
+		awards = append(awards, proto.Message{"bid": g[0], "num": g[1]})
+	}
+	send28608 := func() error {
+		return s.Send(28608, proto.Message{"result": result, "all_dps": dps, "best_partner": bestBID, "bid": bestBID, "lev": bestLev, "star": bestStar, "use_skin": 0,
+			"target_role_name": e.Name, "hurt_statistics": []proto.Message{{"type": 1, "partner_hurts": stats}}, "award_list": awards, "line": line, "index": index, "replay_id": 0})
+	}
+	if !won {
+		if err := p.st.SaveState(role.RID, pfModule, st); err != nil {
 			return err
 		}
 		if err := send28608(); err != nil {
 			return err
 		}
-		fought := []proto.Message{}
-		for _, sl := range fighters {
-			if h := p.heroOf(st, sl.Flag, sl.ID); h != nil {
-				fought = append(fought, proto.Message{"flag": h.Flag, "partner_id": h.PID, "hp_per": h.HP})
-			}
+		if err := p.pushHP(s, st); err != nil {
+			return err
 		}
-		return s.Send(28609, proto.Message{"partners": fought})
-	})
+		return s.Send(28606, proto.Message{"floor": st.Floor, "line": st.Line, "index": st.Index, "tile_list": st.tileList()})
+	}
+	st.Chosen[strconv.FormatInt(t.Line, 10)] = t.Index
+	// a won fight with a relic turns the tile into the relic event and the role stays where it is; the options come when the
+	// tile is asked (28600 action 0) and the role steps onto it when one is chosen (capture original-2026-10-27, 20-planes-afk)
+	relic := false
+	if q, ok := map[int64]int64{3021: 1, 3022: 2, 3023: 3}[e.Exchange]; ok {
+		if opts := p.relicOptions(st, q); len(opts) > 0 {
+			st.BuffOpts = opts
+			t.Evt = e.Exchange
+			relic = true
+		}
+	}
+	if !relic {
+		st.Line, st.Index = t.Line, t.Index
+		st.Done[tileKey(t.Line, t.Index)] = true
+	}
+	var ready []proto.Message
+	if err := p.gainAndSave(s, role, prize, func(scoped *store.Store) error {
+		if err := scoped.SaveState(role.RID, pfModule, st); err != nil {
+			return err
+		}
+		// Both normal and elite guards in planes.json use these labels.
+		if e.Name == "守卫" || e.Name == "高级守卫" {
+			updates, err := recordActivityEvent(scoped, role, s.Now(), evtPlanesGuard, 1)
+			ready = updates
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// the original, after the assets: for a boss the war order and the chest flag, then the tiles, the report and the hp of
+	// the heroes that fought (capture original-2026-10-27, 21-planes-afk-2)
+	if line == pfBossLine {
+		if err := s.Send(28616, p.orderMessage(s, st)); err != nil {
+			return err
+		}
+		if err := s.Send(28624, proto.Message{"is_can_reward": 1, "is_reward": b2i(st.Taken[strconv.FormatInt(st.Floor, 10)])}); err != nil {
+			return err
+		}
+	}
+	if err := s.Send(28606, proto.Message{"floor": st.Floor, "line": st.Line, "index": st.Index, "tile_list": st.tileList()}); err != nil {
+		return err
+	}
+	if err := send28608(); err != nil {
+		return err
+	}
+	fought := []proto.Message{}
+	for _, sl := range fighters {
+		if h := p.heroOf(st, sl.Flag, sl.ID); h != nil {
+			fought = append(fought, proto.Message{"flag": h.Flag, "partner_id": h.PID, "hp_per": h.HP})
+		}
+	}
+	if err := s.Send(28609, proto.Message{"partners": fought}); err != nil {
+		return err
+	}
+	return pushActivityProgress(s, ready)
 }
 
 // relicOptions picks three relics of a quality the role does not have yet.

@@ -214,6 +214,11 @@ func (s *Store) confirmPayOrder(tx *sql.Tx, no, operator, note string, vipExp in
 	if err := creditTx(tx, o.RID, gainAssets, gainItems); err != nil {
 		return nil, err
 	}
+	if o.AmountCents > 0 && gainAssets[3] > 0 {
+		if err := addTrialProgress(tx, o.RID, "paidDiamonds", gainAssets[3]); err != nil {
+			return nil, err
+		}
+	}
 	c := &RoleCharge{Bought: map[string]int64{}}
 	var bought string
 	switch err := tx.QueryRow(`SELECT total_cents,vip_exp,bought,first_at FROM role_charge WHERE rid=?`, o.RID).Scan(&c.TotalCents, &c.VIPExp, &bought, &c.FirstAt); {

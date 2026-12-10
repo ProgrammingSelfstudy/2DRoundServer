@@ -365,6 +365,13 @@ func (g *gwSvc) settleAll(srv string, war *gwWar) error {
 			reward, label := gwPairs("guild_lose_reward"), "公会战失败奖励"
 			if p.Result[i] == gwWin {
 				reward, label = gwPairs("guild_win_reward"), "公会战胜利奖励"
+				for rid, used := range s.Used {
+					if used > 0 {
+						if err := g.st.RecordTrialEvent(rid, "guildWarWon", itoa64(war.Key)); err != nil {
+							return err
+						}
+					}
+				}
 			}
 			if len(rids) > 0 {
 				m := store.Mail{SrvID: srv, Subject: label, Content: "本次公会战已经结束，这是全盟奖励。", FromName: "公会战", CreatedBy: "guildwar", Attachments: attachmentsOf(reward)}

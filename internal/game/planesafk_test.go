@@ -231,6 +231,7 @@ func TestPlanesafkFightRelicAndBoss(t *testing.T) {
 	if l := c.waitFor(28625).Arr("item_list"); len(l) == 0 {
 		t.Fatalf("loot: %v", l)
 	}
+	c.settle() // the loot handler saves its snapshot after sending 28625
 	// the boss: wins mark the floor cleared, give points and open the next floor
 	e.setTile(t, role, 11, 3, pfEvtID(1, 1, 11, 1))
 	st := e.pfState(t, role)

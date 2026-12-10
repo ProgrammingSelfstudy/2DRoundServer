@@ -114,9 +114,9 @@ func serverEntry(v store.Server, payHost string) string {
 			mainZone = n
 		}
 	}
-	return fmt.Sprintf(`{srv_id=%s, platform=%s, zone_id=%d, name=%s, ip=%s, host=%s, port=%d, main_platform=%s, main_zone_id=%d, `+
+	return fmt.Sprintf(`{srv_id=%s, platform=%s, zone_id=%d, name=%s, ip=%s, host=%s, port=%d, ws_url=%s, main_platform=%s, main_zone_id=%d, `+
 		`is_maintain=%s, is_new=%s, is_recomed=%s, open_time=%d, game_status=0, group_id=%d}`,
-		luaStr(v.SrvID), luaStr(v.Platform), v.ZoneID, luaStr(v.Name), luaStr(v.Host), luaStr(hostOr(payHost, v.Host)), v.Port,
+		luaStr(v.SrvID), luaStr(v.Platform), v.ZoneID, luaStr(v.Name), luaStr(v.Host), luaStr(hostOr(payHost, v.Host)), v.Port, luaStr(v.WSURL),
 		luaStr(v.Platform), mainZone, luaBool(v.Status == 0), luaBool(v.IsNew), luaBool(v.IsRecommend), v.OpenTime, v.GroupID)
 }
 

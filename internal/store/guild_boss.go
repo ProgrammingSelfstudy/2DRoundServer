@@ -78,6 +78,10 @@ func bossHitTx(tx *sql.Tx, gid, day, bossID, rid, dmg int64) (applied, hpLeft in
 		ON CONFLICT(gid,day,boss_id,rid) DO UPDATE SET total=total+excluded.total, last=excluded.last`, gid, day, bossID, rid, applied, dmg); err != nil {
 		return 0, 0, false, err
 	}
+	if _, err := tx.Exec(`INSERT INTO counters(rid,key,val) VALUES(?, 'trial.guild_boss_max',?)
+		ON CONFLICT(rid,key) DO UPDATE SET val=max(val,excluded.val)`, rid, applied); err != nil {
+		return 0, 0, false, err
+	}
 	killed = hp > 0 && hpLeft == 0
 	if killed {
 		maxID = max(maxID, fid)

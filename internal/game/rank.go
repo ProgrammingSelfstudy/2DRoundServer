@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sort"
 	"sync"
+	"time"
 
 	"2droundserver/internal/gateway"
 	"2droundserver/internal/proto"
@@ -20,6 +21,9 @@ const (
 	rankPartner  = 14 // the power of the strongest single hero
 	rankTreasure = 28 // lucky treasure draws
 	rankEndless  = 29 // endless trial: the highest round of any mode
+	rankSpeed    = 35 // annual activity: quick battle count
+	rankVoyage   = 36 // annual activity: orders dispatched
+	rankPFGuards = 48 // annual activity: guard victories
 	// rankSweet (49) is the personal score of the sweet activity, sweet.go
 )
 
@@ -60,6 +64,13 @@ func sessionRankKey(st *store.Store, s *gateway.Session, typ int64) rankKey {
 func (k rankKey) snapshot(now int64) ([]rankEntry, error) {
 	rankMu.Lock()
 	defer rankMu.Unlock()
+	if bid := activityRankBID[k.typ]; bid != 0 {
+		list, err := activityRank(k.st, k.srv, bid, time.Unix(now, 0))
+		if err == nil {
+			rankSnaps[k] = &rankSnap{at: now, list: list}
+		}
+		return list, err
+	}
 	if sn := rankSnaps[k]; sn != nil && now >= sn.at && now-sn.at < rankSnapshot {
 		return sn.list, nil
 	}
@@ -74,6 +85,8 @@ func (k rankKey) snapshot(now int64) ([]rankEntry, error) {
 	rankSnaps[k] = &rankSnap{at: now, list: list}
 	return list, nil
 }
+
+var activityRankBID = map[int64]int64{rankSpeed: actSpeedFight, rankVoyage: actVoyage, rankPFGuards: actPlanesGuards}
 
 // rankingTime is when the snapshot of a list was built, 0 for none.
 func rankingTime(st *store.Store, srvID string, typ int64) int64 {

@@ -16,6 +16,8 @@ play.example.com {
 		reverse_proxy 127.0.0.1:8802
 	}
 
+	redir /heroes /?heroPicker=1 302
+
 	handle_path /cdn/* {
 		root * /opt/2dround/cdn
 		header Access-Control-Allow-Origin *

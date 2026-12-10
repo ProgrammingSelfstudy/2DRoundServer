@@ -1,9 +1,19 @@
 package store
 
-import "database/sql"
+import (
+	"database/sql"
+	"strconv"
+)
 
 // Talent is one learned talent skill of a hero: its slot and current skill id.
 type Talent struct{ Pos, SkillID int64 }
+
+// TalentUnlock identifies a talent family reached by one hero.
+type TalentUnlock struct{ Family, Tier int64 }
+
+func (u TalentUnlock) Event(partnerID int64) string {
+	return strconv.FormatInt(partnerID, 10) + "." + strconv.FormatInt(u.Family, 10)
+}
 
 // talentsOf lists the talents of the heroes matching where, by hero and slot.
 func (s *Store) talentsOf(where string, arg any) (map[int64][]Talent, error) {
@@ -29,7 +39,7 @@ func (s *Store) talentsOf(where string, arg any) (map[int64][]Talent, error) {
 // it holds after (0 = emptied). The role pays spendAssets / spendItems and is
 // credited gainAssets / gainItems. It returns ErrConflict, changing nothing, when
 // the slot no longer holds from, the hero is not the role's or the role cannot pay.
-func (s *Store) ChangeTalent(rid, partnerID, pos, from, to int64, spendAssets, spendItems, gainAssets, gainItems map[int64]int64) error {
+func (s *Store) ChangeTalent(rid, partnerID, pos, from, to int64, spendAssets, spendItems, gainAssets, gainItems map[int64]int64, unlocks ...TalentUnlock) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -65,6 +75,13 @@ func (s *Store) ChangeTalent(rid, partnerID, pos, from, to int64, spendAssets, s
 	}
 	if err := creditTx(tx, rid, gainAssets, gainItems); err != nil {
 		return err
+	}
+	for _, unlock := range unlocks {
+		for tier := int64(1); tier <= min(unlock.Tier, 3); tier++ {
+			if err := recordTrialAmount(tx, rid, "talent"+strconv.FormatInt(tier, 10), unlock.Event(partnerID), 1); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit()
 }

@@ -592,7 +592,7 @@ func TestArenaMatchRollbackOnReplayFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = commitArenaFight(e.st, role.RID, slots[0], opp, replaySide{}, 0, time.Unix(0, e.clk.Load()), true,
+	_, _, err = commitArenaFight(e.st, role.RID, slots[0], opp, replaySide{}, 0, time.Unix(0, e.clk.Load()), true, 1,
 		func(*store.Store) int64 { return 0 })
 	if err == nil {
 		t.Fatal("settled a battle without its replay")

@@ -1,5 +1,7 @@
 package store
 
+import "database/sql"
+
 type Drama struct {
 	RID       int64 `json:"rid"`
 	Mode      int   `json:"mode"`
@@ -107,29 +109,35 @@ func (s *Store) DramaDaily(rid, day int64) (DramaDaily, error) {
 // its maximum (0 = no maximum); the result is ErrConflict, changing nothing, when
 // it would or the role cannot pay.
 func (s *Store) DramaAction(rid, day, addQuick, addSweep, maxQuick, maxSweep int64, spendAssets, spendItems, gainAssets, gainItems map[int64]int64) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO drama_daily(rid,day) VALUES(?,?) ON CONFLICT DO NOTHING`, rid, day); err != nil {
-		return err
-	}
-	res, err := tx.Exec(`UPDATE drama_daily SET quick=quick+?, sweep=sweep+? WHERE rid=? AND day=?
-		AND (?=0 OR quick+?<=?) AND (?=0 OR sweep+?<=?)`, addQuick, addSweep, rid, day, maxQuick, addQuick, maxQuick, maxSweep, addSweep, maxSweep)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrConflict
-	}
-	if err := spendTx(tx, rid, spendAssets, spendItems); err != nil {
-		return err
-	}
-	if err := creditTx(tx, rid, gainAssets, gainItems); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.DramaActionAndSave(rid, day, addQuick, addSweep, maxQuick, maxSweep, spendAssets, spendItems, gainAssets, gainItems, nil)
+}
+
+// DramaActionAndSave also persists progress earned by the action, in the same transaction.
+func (s *Store) DramaActionAndSave(rid, day, addQuick, addSweep, maxQuick, maxSweep int64,
+	spendAssets, spendItems, gainAssets, gainItems map[int64]int64, save func(*Store) error) error {
+	return s.withTransaction(func(scoped *Store, tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO drama_daily(rid,day) VALUES(?,?) ON CONFLICT DO NOTHING`, rid, day); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE drama_daily SET quick=quick+?, sweep=sweep+? WHERE rid=? AND day=?
+			AND (?=0 OR quick+?<=?) AND (?=0 OR sweep+?<=?)`, addQuick, addSweep, rid, day, maxQuick, addQuick, maxQuick, maxSweep, addSweep, maxSweep)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrConflict
+		}
+		if err := spendTx(tx, rid, spendAssets, spendItems); err != nil {
+			return err
+		}
+		if err := creditTx(tx, rid, gainAssets, gainItems); err != nil {
+			return err
+		}
+		if save != nil {
+			return save(scoped)
+		}
+		return nil
+	})
 }
 
 // DramaMilestonesTaken lists the milestone reward ids the role has taken, ascending.

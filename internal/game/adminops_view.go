@@ -91,7 +91,7 @@ func globalSeason(st *store.Store, srv string, state, service any, now time.Time
 		p := c.phaseOf(b, now)
 		out.History = b.Last
 		if b.Ev != nil {
-			out.Key, out.Start, out.End = b.Ev.Key, b.Ev.T0, b.Ev.T0+champLength()
+			out.Key, out.Start, out.End = b.Ev.Key, b.Ev.T0, b.Ev.T0+champOffsets[b.Ev.roundCount()]
 			out.Settled = b.Ev.Done || b.Ev.Skip
 			out.Due = !out.Settled && now.Unix() >= out.End
 		}

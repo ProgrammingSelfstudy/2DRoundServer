@@ -26,9 +26,20 @@ import (
 // own that asks ActivityOpen for its window.
 
 const (
-	actModule  = "activity"
-	actForever = 315360000 // the seconds left of an activity that never ends: ten years
-	maxAims    = 60
+	actModule       = "activity"
+	actForever      = 315360000 // the seconds left of an activity that never ends: ten years
+	maxAims         = 60
+	actSpeedFight   = 97002
+	actVoyage       = 97003
+	actPlanesGuards = 97009
+	actLoginGift    = 991027
+	actAdvancedDraw = 991037
+	actSeerDraw     = 991038
+	actStarUp       = 993014
+	actRewardPeriod = 86400 // ranked activities stop accepting progress the day before rewards close
+	evtAdvancedDraw = "evt_holiday_advanced_summon"
+	evtSeerDraw     = "evt_holiday_seer_summon"
+	evtPlanesGuard  = "evt_holiday_planes_guard"
 )
 
 // ActivityAim is one line of an activity: the aim's text, the event it counts (empty: reachable at once), the count to
@@ -139,6 +150,31 @@ func (e actEntry) remain(now time.Time) int64 {
 	return max(0, e.Row.EndAt-now.Unix())
 }
 
+func (e actEntry) scoring(now time.Time) bool {
+	switch e.Row.BID {
+	case actSpeedFight, actVoyage, actPlanesGuards:
+		return e.remain(now) > actRewardPeriod
+	}
+	return true
+}
+
+func (e actEntry) countsTotal() bool {
+	switch e.Row.BID {
+	case actSpeedFight, actVoyage, actPlanesGuards, actLoginGift, actAdvancedDraw, actSeerDraw:
+		return true
+	}
+	return false
+}
+
+func activityScoring(st *store.Store, role *store.Role, bid int64, now time.Time) (bool, error) {
+	entries, err := openActivities(st, role.SrvID, now)
+	if err != nil {
+		return false, err
+	}
+	entry, open := actEntryOf(entries, bid)
+	return open && entry.scoring(now), nil
+}
+
 // openActivities is what is open on a server now, by tab order; of two activities with one bid the older row wins.
 func openActivities(st *store.Store, srv string, now time.Time) ([]actEntry, error) {
 	rows, err := st.ActivitiesOf(srv)
@@ -187,9 +223,12 @@ func activityForCamp(entries []actEntry, camp int64) *store.Activity {
 // ---- what a role has done
 
 type actProg struct {
-	Day      int64
-	Progress map[int64]int64
-	Claimed  []int64
+	Day          int64
+	LastLoginDay int64 `json:",omitempty"`
+	Total        int64 `json:",omitempty"`
+	RankAt       int64 `json:",omitempty"`
+	Progress     map[int64]int64
+	Claimed      []int64
 }
 
 type actState struct{ Camps map[int64]*actProg }
@@ -245,6 +284,54 @@ func (p *actProg) ready(e actEntry) int64 {
 	return n
 }
 
+func (p *actProg) total() int64 {
+	// Older receipts only contain progress at each threshold.
+	total := p.Total
+	for _, count := range p.Progress {
+		total = max(total, count)
+	}
+	return total
+}
+
+func activityRank(st *store.Store, realm string, bid int64, now time.Time) ([]rankEntry, error) {
+	entries, err := openActivities(st, realm, now)
+	if err != nil {
+		return nil, err
+	}
+	entry, active := actEntryOf(entries, bid)
+	if !active {
+		return nil, nil
+	}
+	roles, err := st.RankRoles(realm)
+	if err != nil {
+		return nil, err
+	}
+	var ranking []rankEntry
+	reached := map[int64]int64{}
+	for _, role := range roles {
+		state, err := loadAct(st, role.RID)
+		if err != nil {
+			return nil, err
+		}
+		p := state.prog(entry, now)
+		if count := p.total(); count > 0 {
+			ranking = append(ranking, rankEntry{role, count})
+			reached[role.RID] = p.RankAt
+		}
+	}
+	sort.SliceStable(ranking, func(i, j int) bool {
+		a, b := ranking[i], ranking[j]
+		if a.val != b.val {
+			return a.val > b.val
+		}
+		if reached[a.role.RID] != reached[b.role.RID] {
+			return reached[a.role.RID] < reached[b.role.RID]
+		}
+		return a.role.RID < b.role.RID
+	})
+	return ranking[:min(len(ranking), rankMaxLen)], nil
+}
+
 func actRewardList(rs [][2]int64) []proto.Message {
 	out := []proto.Message{}
 	for _, r := range rs {
@@ -257,21 +344,34 @@ func actRewardList(rs [][2]int64) []proto.Message {
 func actDetail(e actEntry, p *actProg, now time.Time) proto.Message {
 	aims := []proto.Message{}
 	finish := int64(1)
+	count := p.total()
 	for _, a := range e.Spec.Aims {
 		cur := min(p.Progress[a.ID], a.Target)
 		str := a.Str
-		if a.Event != "" && a.Target > 1 {
-			str = fmt.Sprintf("%s (%d/%d)", a.Str, cur, a.Target)
+		args := []proto.Message{{"aim_args_key": 4, "aim_args_val": a.Target, "aim_args_str": ""}, {"aim_args_key": 5, "aim_args_val": cur, "aim_args_str": ""}}
+		switch e.Row.BID {
+		case actLoginGift, actAdvancedDraw, actSeerDraw:
+			args = []proto.Message{}
+		case actSpeedFight, actVoyage, actPlanesGuards:
+			args[1]["aim_args_val"] = count
+		case actStarUp:
+			args[1]["aim_args_key"] = 6 // ActionCommonItem reads the exact-star count from key 6.
+		default:
+			if a.Event != "" && a.Target > 1 {
+				str = fmt.Sprintf("%s (%d/%d)", a.Str, cur, a.Target)
+			}
 		}
 		st := p.status(a)
 		if st != aimClaimed {
 			finish = 0
 		}
-		aims = append(aims, proto.Message{"aim": a.ID, "aim_str": str, "status": st, "item_list": actRewardList(a.Rewards),
-			"aim_args": []proto.Message{{"aim_args_key": 4, "aim_args_val": a.Target, "aim_args_str": ""}, {"aim_args_key": 5, "aim_args_val": cur, "aim_args_str": ""}}})
+		aims = append(aims, proto.Message{"aim": a.ID, "aim_str": str, "status": st, "item_list": actRewardList(a.Rewards), "aim_args": args})
 	}
 	if len(e.Spec.Aims) == 0 {
 		finish = 0
+	}
+	if e.countsTotal() {
+		finish = count
 	}
 	return proto.Message{"bid": e.Row.BID, "cli_type": e.Spec.CliType, "remain_sec": e.remain(now), "finish": finish, "aim_list": aims,
 		"item_effect_list": []proto.Message{}, "args": []proto.Message{}, "client_reward": "", "rank_list": []proto.Message{}}
@@ -292,6 +392,11 @@ func RegisterActivity(r *gateway.Router, st *store.Store) {
 	r.Handle(16687, a.redOne)
 	// the original tells the role how many aims of each open activity can be taken as the city comes up
 	r.OnEnter(func(s *gateway.Session, _ proto.Message) error {
+		if role := s.Role(); role != nil {
+			if _, err := recordActivityEvent(st, role, s.Now(), evtLoaded, 1); err != nil {
+				return err
+			}
+		}
 		es, state, err := a.open(s)
 		if err != nil || s.Role() == nil {
 			return err
@@ -397,11 +502,15 @@ func (a *actSvc) batch(s *gateway.Session, req proto.Message) error {
 }
 
 func (a *actSvc) claim(s *gateway.Session, req proto.Message) error {
-	es, state, err := a.open(s)
-	if err != nil || s.Role() == nil {
+	role := s.Role()
+	if role == nil {
+		return nil
+	}
+	now := s.Now()
+	es, err := openActivities(a.st, role.SrvID, now)
+	if err != nil {
 		return err
 	}
-	role := s.Role()
 	refuse := func(msg string) error { return s.Send(16604, proto.Message{"code": 0, "msg": msg}) }
 	e, ok := actEntryOf(es, req.Int("bid"))
 	if !ok {
@@ -416,21 +525,33 @@ func (a *actSvc) claim(s *gateway.Session, req proto.Message) error {
 	if aim == nil {
 		return refuse("没有这个奖励")
 	}
-	p := state.prog(e, s.Now())
-	switch p.status(*aim) {
-	case aimClaimed:
-		return refuse("已经领取过了")
-	case aimOpen:
-		return refuse("还没有达成")
-	}
 	ga, gi := map[int64]int64{}, map[int64]int64{}
 	splitGains(toGains(aim.Rewards), 1, ga, gi)
-	if err := a.st.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
+	var p *actProg
+	var refusal string
+	if err := a.st.UpdateActivityState(role.RID, func(scoped *store.Store) error {
+		state, err := loadAct(scoped, role.RID)
+		if err != nil {
+			return err
+		}
+		p = state.prog(e, now)
+		switch p.status(*aim) {
+		case aimClaimed:
+			refusal = "已经领取过了"
+		case aimOpen:
+			refusal = "还没有达成"
+		default:
+			p.Claimed = append(p.Claimed, aim.ID)
+			return scoped.ExchangeAndSave(role.RID, nil, nil, ga, gi, func(scoped *store.Store) error {
+				return scoped.SaveState(role.RID, actModule, state)
+			})
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	p.Claimed = append(p.Claimed, aim.ID)
-	if err := a.st.SaveState(role.RID, actModule, state); err != nil {
-		return err
+	if refusal != "" {
+		return refuse(refusal)
 	}
 	if err := sendAssets(s, a.st, role.RID); err != nil {
 		return err
@@ -441,7 +562,7 @@ func (a *actSvc) claim(s *gateway.Session, req proto.Message) error {
 	if err := s.Send(16604, proto.Message{"code": 1, "msg": ""}); err != nil {
 		return err
 	}
-	if err := s.Send(16603, actDetail(e, p, s.Now())); err != nil {
+	if err := s.Send(16603, actDetail(e, p, now)); err != nil {
 		return err
 	}
 	return s.Send(16606, proto.Message{"bid": e.Row.BID, "can_get_num": p.ready(e)})
@@ -450,44 +571,83 @@ func (a *actSvc) claim(s *gateway.Session, req proto.Message) error {
 // activityEvent counts a game event for the aims that wait for it and tells the role when an aim can be taken.
 func activityEvent(s *gateway.Session, st *store.Store, rid int64, label string, n int64) error {
 	role := s.Role()
-	if role == nil || n <= 0 {
+	if role == nil || role.RID != rid || n <= 0 {
 		return nil
 	}
-	es, err := openActivities(st, role.SrvID, s.Now())
-	if err != nil || len(es) == 0 {
+	ready, err := recordActivityEvent(st, role, s.Now(), label, n)
+	if err != nil {
 		return err
 	}
-	var state *actState
-	for _, e := range es {
-		wants := false
-		for _, a := range e.Spec.Aims {
-			wants = wants || a.Event == label
-		}
-		if !wants {
-			continue
-		}
-		if state == nil {
-			if state, err = loadAct(st, rid); err != nil {
-				return err
-			}
-		}
-		p := state.prog(e, s.Now())
-		before := p.ready(e)
-		for _, a := range e.Spec.Aims {
-			if a.Event == label && !has(p.Claimed, a.ID) {
-				p.Progress[a.ID] = min(p.Progress[a.ID]+n, max(a.Target, 1))
-			}
-		}
-		if err := st.SaveState(rid, actModule, state); err != nil {
+	return pushActivityProgress(s, ready)
+}
+
+func pushActivityProgress(s *gateway.Session, ready []proto.Message) error {
+	for _, update := range ready {
+		if err := s.Send(16606, update); err != nil {
 			return err
-		}
-		if now := p.ready(e); now > before {
-			if err := s.Send(16606, proto.Message{"bid": e.Row.BID, "can_get_num": now}); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
+}
+
+func recordActivityEvent(st *store.Store, role *store.Role, now time.Time, label string, n int64) ([]proto.Message, error) {
+	es, err := openActivities(st, role.SrvID, now)
+	if err != nil {
+		return nil, err
+	}
+	var eligible []actEntry
+	for _, e := range es {
+		if !e.scoring(now) {
+			continue
+		}
+		if slices.ContainsFunc(e.Spec.Aims, func(aim ActivityAim) bool { return aim.Event == label }) {
+			eligible = append(eligible, e)
+		}
+	}
+	if len(eligible) == 0 {
+		return nil, nil
+	}
+	var ready []proto.Message
+	err = st.UpdateActivityState(role.RID, func(scoped *store.Store) error {
+		state, err := loadAct(scoped, role.RID)
+		if err != nil {
+			return err
+		}
+		changed := false
+		for _, e := range eligible {
+			p := state.prog(e, now)
+			if label == evtLoaded {
+				day := dayKey(now)
+				if p.LastLoginDay >= day {
+					continue
+				}
+				p.LastLoginDay = day
+				changed = true
+			}
+			before := p.ready(e)
+			if e.countsTotal() {
+				p.Total = p.total() + n
+				if e.Row.BID == actSpeedFight || e.Row.BID == actVoyage || e.Row.BID == actPlanesGuards {
+					p.RankAt = now.UnixNano()
+				}
+				changed = true
+			}
+			for _, a := range e.Spec.Aims {
+				if a.Event == label && p.Progress[a.ID] < a.Target {
+					p.Progress[a.ID] = min(p.Progress[a.ID]+n, a.Target)
+					changed = true
+				}
+			}
+			if count := p.ready(e); count > before {
+				ready = append(ready, proto.Message{"bid": e.Row.BID, "can_get_num": count})
+			}
+		}
+		if changed {
+			return scoped.SaveState(role.RID, actModule, state)
+		}
+		return nil
+	})
+	return ready, err
 }
 
 // ---- the ticker

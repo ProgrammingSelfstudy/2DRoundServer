@@ -59,11 +59,9 @@ func RegisterLook(r *gateway.Router, st *store.Store) {
 	})
 }
 
-// RegisterStory registers the story scenes the client plays: 11100 a step was watched, 11102
-// a scene was skipped. Nothing is kept: the client decides which scenes to play from the
-// campaign progress it already has.
-func RegisterStory(r *gateway.Router) {
-	r.Handle(11100, func(s *gateway.Session, _ proto.Message) error { return s.Send(11100, proto.Message{}) })
+// RegisterStory acknowledges scene steps and skips. Enrolled roles also keep the opening chapter progress.
+func RegisterStory(r *gateway.Router, st *store.Store) {
+	registerOpeningStory(r, st)
 	r.Handle(11102, func(s *gateway.Session, _ proto.Message) error {
 		return s.Send(11102, proto.Message{"code": 1, "msg": ""})
 	})

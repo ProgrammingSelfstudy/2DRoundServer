@@ -3,6 +3,7 @@ package game
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"2droundserver/internal/gateway"
@@ -16,8 +17,10 @@ import (
 var voyageJSON []byte
 
 const (
-	voyageModule  = "voyage"
-	voyageDiamond = 3
+	voyageModule   = "voyage"
+	voyageDiamond  = 3
+	voyageEnergy   = 7
+	activityVoyage = "evt_voyage_dispatch"
 
 	voyageUnget    = 1
 	voyageUnderway = 2
@@ -188,17 +191,17 @@ func (st *voyageState) find(id int64) int {
 	return -1
 }
 
-func (v *voyageSvc) with(s *gateway.Session, fn func(role *store.Role, st *voyageState) error) error {
+func (v *voyageSvc) load(s *gateway.Session) (*store.Role, *voyageState, error) {
 	role := s.Role()
 	if role == nil {
-		return nil
+		return nil, nil, nil
 	}
 	if fresh, err := v.st.RoleByID(role.RID); err == nil {
 		role = fresh
 	}
 	st := &voyageState{}
 	if _, err := v.st.LoadState(role.RID, voyageModule, st); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if day := dayKey(s.Now()); st.Day != day {
 		st.Day, st.Free, st.Coin, st.Refreshes = day, 0, 0, 0
@@ -206,6 +209,14 @@ func (v *voyageSvc) with(s *gateway.Session, fn func(role *store.Role, st *voyag
 		st.Fresh = true
 	}
 	st.settle(s.Now().Unix())
+	return role, st, nil
+}
+
+func (v *voyageSvc) with(s *gateway.Session, fn func(role *store.Role, st *voyageState) error) error {
+	role, st, err := v.load(s)
+	if err != nil || role == nil {
+		return err
+	}
 	if err := fn(role, st); err != nil {
 		return err
 	}
@@ -243,9 +254,17 @@ func (v *voyageSvc) info(s *gateway.Session, _ proto.Message) error {
 	return v.with(s, func(_ *store.Role, st *voyageState) error { return v.sendInfo(s, st) })
 }
 
-// activity (23805): the discount of the information activity is never on.
+// activity (23805): whether dispatch costs less information in the voyage activity.
 func (v *voyageSvc) activity(s *gateway.Session, _ proto.Message) error {
-	return s.Send(23805, proto.Message{"flag": int64(0)})
+	role := s.Role()
+	if role == nil {
+		return nil
+	}
+	active, err := activityScoring(v.st, role, actVoyage, s.Now())
+	if err != nil {
+		return err
+	}
+	return s.Send(23805, proto.Message{"flag": b2i(active)})
 }
 
 // meets checks the heroes against the conditions of the order: a number of heroes of at least a star or of a camp.
@@ -275,73 +294,99 @@ func (v *voyageSvc) meets(cond []int64, heroes []store.Partner) bool {
 
 // receive (23802): take an order with the heroes sent.
 func (v *voyageSvc) receive(s *gateway.Session, req proto.Message) error {
-	return v.with(s, func(role *store.Role, st *voyageState) error {
-		i := st.find(req.Int("order_id"))
-		if i < 0 || st.Orders[i].Status != voyageUnget {
-			return voyageReply(s, 23802, false, "订单不存在", nil)
+	role, st, err := v.load(s)
+	if err != nil || role == nil {
+		return err
+	}
+	i := st.find(req.Int("order_id"))
+	if i < 0 || st.Orders[i].Status != voyageUnget {
+		return voyageReply(s, 23802, false, "订单不存在", nil)
+	}
+	o := &st.Orders[i]
+	oc, _ := voyageCfg.order(o.Bid)
+	conf := voyageCfg.Orders[oc]
+	busy := map[int64]bool{}
+	for _, x := range st.Orders {
+		for _, p := range x.Assign {
+			busy[p] = true
 		}
-		o := &st.Orders[i]
-		oc, _ := voyageCfg.order(o.Bid)
-		conf := voyageCfg.Orders[oc]
-		busy := map[int64]bool{}
-		for _, x := range st.Orders {
-			for _, p := range x.Assign {
-				busy[p] = true
-			}
+	}
+	own, err := v.st.PartnersOf(role.RID)
+	if err != nil {
+		return err
+	}
+	byID := map[int64]store.Partner{}
+	for _, p := range own {
+		byID[p.PartnerID] = p
+	}
+	var sent []store.Partner
+	var ids []int64
+	for _, a := range req.Arr("assign_ids") {
+		p, ok := byID[a.Int("partner_id")]
+		if !ok || busy[p.PartnerID] {
+			return voyageReply(s, 23802, false, "英雄不可用", nil)
 		}
-		own, err := v.st.PartnersOf(role.RID)
-		if err != nil {
+		busy[p.PartnerID] = true
+		sent, ids = append(sent, p), append(ids, p.PartnerID)
+	}
+	if len(sent) == 0 || len(sent) > conf.Limit {
+		return voyageReply(s, 23802, false, "派遣英雄数量不对", nil)
+	}
+	if !v.meets(conf.Cond, sent) {
+		return voyageReply(s, 23802, false, "不满足派遣条件", nil)
+	}
+	now := s.Now()
+	active, err := activityScoring(v.st, role, actVoyage, now)
+	if err != nil {
+		return err
+	}
+	assets, items := map[int64]int64{}, map[int64]int64{}
+	for _, e := range conf.Expend {
+		amount := e[1]
+		if active && e[0] == voyageEnergy {
+			amount = amount * voyageCfg.num("discount") / 1000
+		}
+		splitGains([]sellGain{{e[0], amount}}, 1, assets, items)
+	}
+	o.Status, o.End, o.Assign = voyageUnderway, now.Unix()+conf.Time, ids
+	var ready []proto.Message
+	err = v.st.ExchangeAndSave(role.RID, assets, items, nil, nil, func(scoped *store.Store) error {
+		if err := scoped.SaveState(role.RID, voyageModule, st); err != nil {
 			return err
 		}
-		byID := map[int64]store.Partner{}
-		for _, p := range own {
-			byID[p.PartnerID] = p
-		}
-		var sent []store.Partner
-		var ids []int64
-		for _, a := range req.Arr("assign_ids") {
-			p, ok := byID[a.Int("partner_id")]
-			if !ok || busy[p.PartnerID] {
-				return voyageReply(s, 23802, false, "英雄不可用", nil)
-			}
-			busy[p.PartnerID] = true
-			sent, ids = append(sent, p), append(ids, p.PartnerID)
-		}
-		if len(sent) == 0 || len(sent) > conf.Limit {
-			return voyageReply(s, 23802, false, "派遣英雄数量不对", nil)
-		}
-		if !v.meets(conf.Cond, sent) {
-			return voyageReply(s, 23802, false, "不满足派遣条件", nil)
-		}
-		assets, items := map[int64]int64{}, map[int64]int64{}
-		for _, e := range conf.Expend {
-			splitGains([]sellGain{{e[0], e[1]}}, 1, assets, items)
-		}
-		if err := v.st.Exchange(role.RID, assets, items, map[int64]int64{}, map[int64]int64{}); err != nil {
-			return voyageReply(s, 23802, false, "材料不足", nil)
-		}
-		o.Status, o.End, o.Assign = voyageUnderway, s.Now().Unix()+conf.Time, ids
-		if err := sendAssets(s, v.st, role.RID); err != nil {
-			return err
-		}
-		if err := sendBackpack(s, v.st); err != nil {
-			return err
-		}
-		if conf.Quality >= voyagePurple {
-			if err := questEvent(s, v.st, role.RID, evtVoyagePurple, 1); err != nil {
-				return err
-			}
-		}
-		if conf.Quality >= voyageOrange {
-			if err := questEvent(s, v.st, role.RID, evtVoyageOrange, 1); err != nil {
-				return err
-			}
-		}
-		if err := voyageReply(s, 23802, true, "接取成功", nil); err != nil {
-			return err
-		}
-		return s.Send(23801, o.message())
+		updates, err := recordActivityEvent(scoped, role, now, activityVoyage, 1)
+		ready = updates
+		return err
 	})
+	if errors.Is(err, store.ErrConflict) {
+		return voyageReply(s, 23802, false, "材料不足", nil)
+	}
+	if err != nil {
+		return err
+	}
+	if err := sendAssets(s, v.st, role.RID); err != nil {
+		return err
+	}
+	if err := sendBackpack(s, v.st); err != nil {
+		return err
+	}
+	if conf.Quality >= voyagePurple {
+		if err := questEvent(s, v.st, role.RID, evtVoyagePurple, 1); err != nil {
+			return err
+		}
+	}
+	if conf.Quality >= voyageOrange {
+		if err := questEvent(s, v.st, role.RID, evtVoyageOrange, 1); err != nil {
+			return err
+		}
+	}
+	if err := voyageReply(s, 23802, true, "接取成功", nil); err != nil {
+		return err
+	}
+	if err := s.Send(23801, o.message()); err != nil {
+		return err
+	}
+	return pushActivityProgress(s, ready)
 }
 
 // pay hands out the award of the finished order at index i and removes it.

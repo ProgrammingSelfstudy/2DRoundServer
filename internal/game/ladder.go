@@ -111,9 +111,20 @@ func (b *ladderBoard) rankOf(rid int64) int64 {
 // ladderRole is what a role keeps: its counters of the day, its foes and its log.
 type ladderRole struct {
 	Day, Used, Bought, RefTime, Best, Seen int64
+	TrialWins, BestFinal                   int64
 	Foes                                   []int64 // ranks of the foes on the list
 	Fought                                 map[int64]bool
 	Logs                                   []ladderLog
+}
+
+func (r *ladderRole) trialWins() int64 {
+	var kept int64
+	for _, log := range r.Logs {
+		if log.Type == 1 && log.Ret == 1 {
+			kept++
+		}
+	}
+	return max(kept, r.TrialWins)
 }
 
 type ladderSvc struct {
@@ -181,6 +192,17 @@ func (l *ladderSvc) board(srv string, now time.Time) (*ladderBoard, error) {
 				FromName: "天梯争霸", CreatedBy: "ladder", Attachments: attachmentsOf(reward)}
 			if _, err := l.st.CreateMail(m, []int64{b.Ranks[rank]}); err != nil {
 				return nil, err
+			}
+			lr := &ladderRole{}
+			rid := b.Ranks[rank]
+			if _, err := l.st.LoadState(rid, ladderModule, lr); err != nil {
+				return nil, err
+			}
+			if lr.BestFinal == 0 || rank < lr.BestFinal {
+				lr.BestFinal = rank
+				if err := l.st.SaveState(rid, ladderModule, lr); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if err := l.st.SaveGlobal(srv, ladderModule, b); err != nil {
@@ -705,6 +727,7 @@ func (l *ladderSvc) settle(s *gateway.Session, foe ladderFoe, won bool, replayID
 	reward := ladderCfg.pairs("lose_reward")
 	if won {
 		result, reward = 1, ladderCfg.pairs("win_reward")
+		lr.TrialWins = lr.trialWins() + 1
 	}
 	t := now.Unix()
 	rankType := int64(0)

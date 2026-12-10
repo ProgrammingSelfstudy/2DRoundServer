@@ -26,6 +26,7 @@ const (
 	atModule     = "arenateam"
 	atRoleModule = "arenateamrole"
 	combatTeam   = 35 // BattleConst.Fight_Type.Arean_Team
+	atFormation  = 28 // PartnerConst.Fun_Form.ArenaTeam
 	atTeamSize   = 3
 	atLogKeep    = 30
 	atRivals     = 3
@@ -336,6 +337,16 @@ func (a *atSvc) settleSeason(b *atBoard, srv string, season int64) error {
 			}
 		}
 		for _, rid := range rids {
+			if rank <= 5 {
+				if err := a.st.RecordTrialEvent(rid, "teamTop5", itoa64(season)); err != nil {
+					return err
+				}
+			}
+			if rank == 1 {
+				if err := a.st.RecordTrialEvent(rid, "teamFirst", itoa64(season)); err != nil {
+					return err
+				}
+			}
 			ar, err := a.roleState(rid, season)
 			if err != nil {
 				return err
@@ -484,7 +495,7 @@ func (a *atSvc) live(t *atTeam, m atMember) atLive {
 			l.Face = store.DefaultFaceID
 		}
 	}
-	if heroes, form, power, err := lineupOf(a.st, m.RID); err == nil {
+	if heroes, form, power, err := lineupOfKind(a.st, m.RID, atFormation); err == nil {
 		l.Heroes, l.Form, l.Power = heroes, form, power
 	}
 	return l
@@ -535,7 +546,7 @@ func (a *atSvc) full(l atLive) proto.Message {
 		hide = 1
 	}
 	return proto.Message{"rid": l.RID, "sid": l.SrvID, "name": l.Name, "lev": l.Lev, "power": l.Power, "pos": l.Pos, "is_hide": hide, "face_id": l.Face,
-		"avatar_bid": 0, "team_partner": ps, "ext": atExt(l, a), "face_update_time": 0, "face_file": ""}
+		"avatar_bid": 0, "team_partner": ps, "formation_type": l.Form, "ext": atExt(l, a), "face_update_time": 0, "face_file": ""}
 }
 
 func (a *atSvc) fulls(ls []atLive) []proto.Message {
@@ -830,7 +841,7 @@ func (a *atSvc) canJoin(c *atCtx, t *atTeam, who *store.Role) string {
 }
 
 func (a *atSvc) powerOf(rid int64) int64 {
-	_, _, p, _ := lineupOf(a.st, rid)
+	_, _, p, _ := lineupOfKind(a.st, rid, atFormation)
 	return p
 }
 
@@ -947,7 +958,7 @@ func (a *atSvc) roleLive(r store.Role) atLive {
 	if l.Face == 0 {
 		l.Face = store.DefaultFaceID
 	}
-	if heroes, form, power, err := lineupOf(a.st, r.RID); err == nil {
+	if heroes, form, power, err := lineupOfKind(a.st, r.RID, atFormation); err == nil {
 		l.Heroes, l.Form, l.Power = heroes, form, power
 	}
 	return l
@@ -1049,7 +1060,7 @@ func (a *atSvc) answerApply(s *gateway.Session, req proto.Message) error {
 func (a *atSvc) robotFor(leader *store.Role, idx int64) atMember {
 	rid := atRobotRID + leader.RID%1000000*10 + idx
 	rng := a.rngSeeded(rid)
-	mine, form, _, _ := lineupOf(a.st, leader.RID)
+	mine, form, _, _ := lineupOfKind(a.st, leader.RID, atFormation)
 	m := atMember{RID: rid, SrvID: leader.SrvID, Robot: true, Form: form, Lev: max(atMinLev, int64(leader.Lev)-int64(rng.Intn(5))),
 		Name: arenaRobotNames[rng.Intn(len(arenaRobotNames))], Face: atCfg.Faces[rng.Intn(len(atCfg.Faces))]}
 	factor := 85 + int64(rng.Intn(21))
@@ -1820,11 +1831,10 @@ type atPlan struct {
 	mine, theirs []atLive
 	duels        []atDuel
 	rounds       [][]fightRound
+	intros       []proto.Message
 	won          bool
 	wins, loses  int64
-	intro        proto.Message
 	hurts        []proto.Message
-	form         int64
 }
 
 var atSpirit = proto.Message{
@@ -1834,7 +1844,7 @@ var atSpirit = proto.Message{
 }
 
 func (a *atSvc) opp(l atLive) arenaOpp {
-	return arenaOpp{RID: l.RID, SrvID: l.SrvID, Name: l.Name, Lev: l.Lev, Face: l.Face, Power: l.Power, Robot: l.Robot, FormType: l.Form, Lineup: l.Heroes}
+	return arenaOpp{RID: l.RID, SrvID: l.SrvID, Name: l.Name, Lev: l.Lev, Face: l.Face, Power: l.Power, Robot: l.Robot, FormType: l.Form, Lineup: l.Heroes, Kind: atFormation}
 }
 
 // wheel plays the duels: the first of each side fights; the loser is replaced by the next of his team, the winner stays
@@ -1843,19 +1853,20 @@ func (a *atSvc) wheel(mine, theirs []atLive, rng *rand.Rand, h5 bool) (*atPlan, 
 	p := &atPlan{mine: mine, theirs: theirs}
 	i, j := 0, 0
 	for i < len(mine) && j < len(theirs) {
-		ms, mf, mb, err := a.opp(mine[i]).fighters(a.st)
+		attacker, defender := mine[i], theirs[j]
+		ms, mf, mb, err := a.opp(attacker).fighters(a.st)
 		if err != nil {
 			return nil, err
 		}
-		ts, tf, tb, err := a.opp(theirs[j]).fighters(a.st)
+		ts, tf, tb, err := a.opp(defender).fighters(a.st)
 		if err != nil {
 			return nil, err
 		}
-		mu, mo := sideUnits(mine[i].RID, mine[i].SrvID, ms, mf, mb, true)
+		mu, mo := sideUnits(attacker.RID, attacker.SrvID, ms, mf, mb, true)
 		if err := attachSkillBook(a.st, mu, h5); err != nil {
 			return nil, err
 		}
-		tu, to := sideUnits(theirs[j].RID, theirs[j].SrvID, ts, tf, tb, false)
+		tu, to := sideUnits(defender.RID, defender.SrvID, ts, tf, tb, false)
 		if len(mu) == 0 {
 			i++
 			p.loses++
@@ -1867,8 +1878,8 @@ func (a *atSvc) wheel(mine, theirs []atLive, rng *rand.Rand, h5 bool) (*atPlan, 
 			continue
 		}
 		rounds, won, _ := playDuel(mu, tu, rng, maxFightRounds)
-		d := atDuel{Ret: 2, ARID: mine[i].RID, ASrv: mine[i].SrvID, BRID: theirs[j].RID, BSrv: theirs[j].SrvID, AOrder: int64(i + 1), BOrder: int64(j + 1),
-			APower: mine[i].Power, BPower: theirs[j].Power, AForm: mf, BForm: tf, AList: mine[i].Heroes, BList: theirs[j].Heroes}
+		d := atDuel{Ret: 2, ARID: attacker.RID, ASrv: attacker.SrvID, BRID: defender.RID, BSrv: defender.SrvID, AOrder: int64(i + 1), BOrder: int64(j + 1),
+			APower: attacker.Power, BPower: defender.Power, AForm: mf, BForm: tf, AList: attacker.Heroes, BList: defender.Heroes}
 		if won {
 			d.Ret = 1
 			j++
@@ -1877,30 +1888,20 @@ func (a *atSvc) wheel(mine, theirs []atLive, rng *rand.Rand, h5 bool) (*atPlan, 
 			i++
 			p.loses++
 		}
-		if len(p.duels) == 0 {
-			p.form = mf
-			p.intro = proto.Message{
-				"combat_type": combatTeam, "formation": []proto.Message{{"group": 1, "formation_type": mf, "formation_lev": 1}, {"group": 2, "formation_type": tf, "formation_lev": 1}},
-				"objects": append(append([]proto.Message{atSpirit}, mo...), to...), "is_auto": 0, "current_wave": 1, "total_wave": 1, "play_speed": 1,
-				"extra_args": []proto.Message{}, "string_ext_args": []proto.Message{}, "a_object_num": len(mu), "actor_role_name": mine[0].Name,
-				"target_role_name": theirs[0].Name, "suppress": 0, "halo_list": []proto.Message{},
-				"hallows_list": []proto.Message{{"group": 1, "max": 3, "val": 0}, {"group": 2, "max": 3, "val": 0}},
-			}
-		}
+		p.intros = append(p.intros, proto.Message{
+			"combat_type": combatTeam, "formation": []proto.Message{{"group": 1, "formation_type": mf, "formation_lev": 1}, {"group": 2, "formation_type": tf, "formation_lev": 1}},
+			"objects": append(append([]proto.Message{atSpirit}, mo...), to...), "is_auto": 0, "current_wave": 1, "total_wave": 1, "play_speed": 1,
+			"extra_args": []proto.Message{}, "string_ext_args": []proto.Message{}, "a_object_num": len(mu), "actor_role_name": attacker.Name,
+			"target_role_name": defender.Name, "suppress": 0, "halo_list": []proto.Message{},
+			"hallows_list": []proto.Message{{"group": 1, "max": 3, "val": 0}, {"group": 2, "max": 3, "val": 0}},
+		})
 		p.hurts = append(p.hurts, proto.Message{"type": len(p.duels) + 1, "a_round": atBool(won), "b_round": atBool(!won),
-			"hurt_statistics": []proto.Message{{"type": 1, "partner_hurts": a.hurtsOf(mine[i-b2iInt(!won)], ms, mb)}}})
+			"hurt_statistics": []proto.Message{{"type": 1, "partner_hurts": a.hurtsOf(attacker, ms, mb)}}})
 		p.duels = append(p.duels, d)
 		p.rounds = append(p.rounds, rounds)
 	}
 	p.won = j >= len(theirs)
 	return p, nil
-}
-
-func b2iInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 // hurtsOf is the damage table of one member's heroes; there is no per-hero damage in our fights, so a hero's power
@@ -1973,9 +1974,10 @@ func (a *atSvc) challenge(s *gateway.Session, req proto.Message) error {
 	for i := range plan.duels {
 		d := &plan.duels[i]
 		d.Time = c.now.Unix()
-		d.Replay = recordReplay(a.st, combatTeam, replaySide{RID: d.ARID, SrvID: d.ASrv, Name: plan.mine[0].Name, Lev: plan.mine[0].Lev, Face: plan.mine[0].Face, Power: d.APower, Form: d.AForm},
-			replaySide{RID: d.BRID, SrvID: d.BSrv, Name: plan.theirs[0].Name, Lev: plan.theirs[0].Lev, Face: plan.theirs[0].Face, Power: d.BPower, Form: d.BForm},
-			plan.intro, plan.rounds[i], d.Ret == 1, c.now.Unix(), replayDetails{Map: fightMap})
+		attacker, defender := plan.mine[d.AOrder-1], plan.theirs[d.BOrder-1]
+		d.Replay = recordReplay(a.st, combatTeam, replaySide{RID: d.ARID, SrvID: d.ASrv, Name: attacker.Name, Lev: attacker.Lev, Face: attacker.Face, Power: d.APower, Form: d.AForm},
+			replaySide{RID: d.BRID, SrvID: d.BSrv, Name: defender.Name, Lev: defender.Lev, Face: defender.Face, Power: d.BPower, Form: d.BForm},
+			plan.intros[i], plan.rounds[i], d.Ret == 1, c.now.Unix(), replayDetails{Map: fightMap})
 	}
 	if c.t.Count >= atCfg.num("limit_number") {
 		c.t.AddTime = c.now.Unix() + atCfg.num("recovery_time")
@@ -1996,7 +1998,7 @@ func (a *atSvc) challenge(s *gateway.Session, req proto.Message) error {
 		return settle(s, plan.won)
 	}
 	fights := fightServiceOf(a.st)
-	return fights.begin(s, c.role, combatTeam, plan.intro, plan.rounds[0], plan.duels[0].Ret == 1, settle)
+	return fights.begin(s, c.role, combatTeam, plan.intros[0], plan.rounds[0], plan.duels[0].Ret == 1, settle)
 }
 
 // settle moves the scores, writes the logs and sends the result.
@@ -2050,7 +2052,12 @@ func (a *atSvc) settle(s *gateway.Session, tid int64, foe *atTeam, robot bool, p
 		foe.Logs = append([]atLog{e2}, foe.Logs...)
 		foe.Logs = foe.Logs[:min(len(foe.Logs), atLogKeep)]
 	}
-	if err := a.save(role.SrvID, b); err != nil {
+	if err := a.st.ExchangeAndSave(role.RID, nil, nil, nil, nil, func(db *store.Store) error {
+		if err := db.SaveGlobal(role.SrvID, atModule, b); err != nil {
+			return err
+		}
+		return recordTeamTrials(db, role.RID, t, entry, plan)
+	}); err != nil {
 		return err
 	}
 	for _, tm := range []*atTeam{t, foe} {
@@ -2077,6 +2084,45 @@ func (a *atSvc) settle(s *gateway.Session, tid int64, foe *atTeam, robot bool, p
 	return s.Send(27253, proto.Message{"result": result, "win_count": plan.wins, "lose_count": plan.loses, "a_score": oldScore, "a_new_score": t.Score,
 		"a_rank": oldRank, "a_new_rank": newRank, "a_team_name": t.Name, "a_team_members": mineSnap.members(a), "b_score": foeScore, "b_new_score": foeScore,
 		"b_rank": foeRank, "b_new_rank": foeRank, "b_team_name": foe.Name, "b_team_members": foeSnap.members(a), "all_hurt_statistics": plan.hurts})
+}
+
+func recordTeamTrials(db *store.Store, leader int64, team *atTeam, match atLog, plan *atPlan) error {
+	stamp := itoa64(team.ID) + "/" + itoa64(team.Season) + "/" + itoa64(match.ID)
+	if err := db.RecordTrialEvent(leader, "teamLed", stamp); err != nil {
+		return err
+	}
+	if !plan.won {
+		return nil
+	}
+	wins := [atTeamSize + 1]int{}
+	for _, d := range plan.duels {
+		if d.Ret == 1 && d.AOrder >= 1 && d.AOrder <= atTeamSize {
+			wins[d.AOrder]++
+		}
+	}
+	for i, member := range plan.mine {
+		if member.Robot {
+			continue
+		}
+		if err := db.RecordTrialEvent(member.RID, "teamWon", stamp); err != nil {
+			return err
+		}
+		if wins[1]+wins[2] == atTeamSize {
+			if err := db.RecordTrialEvent(member.RID, "teamTwo", stamp); err != nil {
+				return err
+			}
+		}
+		if (i == 0 || i == atTeamSize-1) && wins[i+1] == atTeamSize {
+			measure := "teamSweepLead"
+			if i != 0 {
+				measure = "teamSweepLast"
+			}
+			if err := db.RecordTrialEvent(member.RID, measure, stamp); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // reports (27255): the fights of my team, newest first.

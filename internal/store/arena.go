@@ -59,6 +59,13 @@ func (s *Store) ArenaTop(srvID string, limit int) ([]ArenaRow, error) {
 		ORDER BY a.score DESC, a.created_at, a.rid LIMIT ?`, srvID, PlatformH5, limit))
 }
 
+// H5ArenaTrialTop supplies active H5 players with settled arena matches.
+func (s *Store) H5ArenaTrialTop(realm string, level, limit int) ([]ArenaRow, error) {
+	return arenaRows(s.db.Query(`SELECT a.rid,a.score `+arenaStandings+`
+		WHERE r.srv_id=? AND p.platform=? AND r.status=1 AND p.status=1 AND r.lev>=? AND a.battles>0
+		ORDER BY a.score DESC,a.created_at,a.rid LIMIT ?`, realm, PlatformH5, level, limit))
+}
+
 // ArenaNear lists other native arena players of the server whose score is closest to the given one.
 func (s *Store) ArenaNear(srvID string, rid, score int64, limit int) ([]ArenaRow, error) {
 	return arenaRows(s.db.Query(`SELECT a.rid,a.score `+nativeArenaPlayers+` AND a.rid<>?

@@ -239,7 +239,7 @@ func startArenaFight(s *gateway.Session, st *store.Store, fights *FightService, 
 	saveReplay := func(st *store.Store) int64 {
 		return recordReplay(st, combatArena, attacker, defender, intro, rounds, won, now.Unix(), replayDetails{Map: fightMap, Sim: sim})
 	}
-	result, paid, err := commitArenaFight(st, role.RID, slot, opp, attacker, int64(role.Sex), now, won, saveReplay)
+	result, paid, err := commitArenaFight(st, role.RID, slot, opp, attacker, int64(role.Sex), now, won, int64(len(rounds)), saveReplay)
 	switch {
 	case errors.Is(err, errArenaNoAttempts):
 		return refuseArenaChallenge(s, "挑战次数不足")
@@ -283,7 +283,7 @@ func startArenaFight(s *gateway.Session, st *store.Store, fights *FightService, 
 
 // Save the result before sending the fight. Leaving playback or losing the connection
 // cannot consume an attempt without the associated reward and history.
-func commitArenaFight(st *store.Store, rid int64, slot store.ArenaSlot, opp arenaOpp, attacker replaySide, sex int64, now time.Time, won bool,
+func commitArenaFight(st *store.Store, rid int64, slot store.ArenaSlot, opp arenaOpp, attacker replaySide, sex int64, now time.Time, won bool, rounds int64,
 	saveReplay func(*store.Store) int64) (result proto.Message, paid bool, err error) {
 	err = st.CommitArenaMatch(rid, slot, func(m *store.ArenaMatchTx) error {
 		a, err := arenaStanding(m.Store, rid, opp.SrvID, now)
@@ -354,6 +354,14 @@ func commitArenaFight(st *store.Store, rid int64, slot store.ArenaSlot, opp aren
 			return err
 		}
 		if other != nil {
+			if won {
+				err = m.RecordUnderdogWin(rid, attacker.Power, opp.Power, rounds)
+			} else {
+				err = m.RecordUnderdogWin(other.RID, opp.Power, attacker.Power, rounds)
+			}
+			if err != nil {
+				return err
+			}
 			other.Score -= loss
 			if err := m.SaveArenaPlayer(other); err != nil {
 				return err

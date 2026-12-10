@@ -15,7 +15,7 @@ func RegisterRankReward(r *gateway.Router, st *store.Store) {
 			return nil
 		}
 		var typ int64
-		var tiers []proto.Message
+		tiers := []proto.Message{}
 		add := func(min, max int64, items [][2]int64) {
 			award := []proto.Message{}
 			for _, it := range items {
@@ -34,6 +34,12 @@ func RegisterRankReward(r *gateway.Router, st *store.Store) {
 			for _, t := range sbCfg.Ranks {
 				add(t.Min, t.Max, t.Items)
 			}
+		case actSpeedFight:
+			typ = rankSpeed
+		case actVoyage:
+			typ = rankVoyage
+		case actPlanesGuards:
+			typ = rankPFGuards
 		default:
 			return s.Send(16650, proto.Message{"rank": 0, "rank_award": []proto.Message{}})
 		}

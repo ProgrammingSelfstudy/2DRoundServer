@@ -148,6 +148,20 @@ func (s *Store) SearchRolesByName(srvID, q string, limit int) ([]Role, error) {
 		srvID, "%"+escapeLike(q)+"%", limit)
 }
 
+// SearchRealmFriends searches the shared local role database with a bounded result.
+func (s *Store) SearchRealmFriends(rid int64, ownRealm, q string, limit int) ([]Role, error) {
+	return s.scanRoles(`SELECT `+qualifiedRoleCols+` FROM roles r JOIN accounts a ON a.id=r.account_id WHERE r.status=1 AND a.status=1 AND r.rid<>?
+		AND r.name LIKE ? ESCAPE '\' ORDER BY r.name=? DESC, r.srv_id=? DESC, r.lev DESC, r.rid LIMIT ?`,
+		rid, "%"+escapeLike(q)+"%", q, ownRealm, limit)
+}
+
+func (s *Store) CountCrossRealmFriends(rid int64, realm string) (int64, error) {
+	var count int64
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM friends f JOIN roles r ON r.rid=f.friend_rid JOIN accounts a ON a.id=r.account_id
+		WHERE f.rid=? AND r.srv_id<>? AND r.status=1 AND a.status=1`, rid, realm).Scan(&count)
+	return count, err
+}
+
 // RecommendFriends lists roles on a server who are neither rid itself, nor its
 // friends, nor already asked by it, nor on a black list with it, the most recently active first.
 func (s *Store) RecommendFriends(srvID string, rid int64, limit int) ([]Role, error) {

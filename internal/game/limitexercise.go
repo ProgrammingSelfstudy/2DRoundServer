@@ -68,19 +68,20 @@ func (c *leConf) boss(round, diff, order int64) leBoss {
 func leTier(cleared int64) int64 { return min(3, cleared/leAreaSize) }
 
 type leState struct {
-	Week    int64
-	Day     int64
-	Diff    int64
-	Order   int64 // the level to fight next (leFullClear when all are cleared)
-	Left    int64 // hp left of that level's boss (0 = untouched)
-	Count   int64 // attempts left today
-	Buy     int64 // attempts bought today
-	Fights  int64 // fights this week
-	Bosses  int64 // bosses beaten this week
-	Claimed bool  // the box of the week taken
-	Used    map[int64]int64
-	Engaged bool // the first difficulty is picked
-	Round   int64
+	Week          int64
+	Day           int64
+	Diff          int64
+	Order         int64 // the level to fight next (leFullClear when all are cleared)
+	Left          int64 // hp left of that level's boss (0 = untouched)
+	Count         int64 // attempts left today
+	Buy           int64 // attempts bought today
+	Fights        int64 // fights this week
+	Bosses        int64 // bosses beaten this week
+	Claimed       bool  // the box of the week taken
+	Used          map[int64]int64
+	Engaged       bool // the first difficulty is picked
+	Round         int64
+	BestFullClear int64
 }
 
 type leSvc struct {
@@ -114,6 +115,9 @@ func (l *leSvc) roll(role *store.Role, st *leState, now time.Time) error {
 	if st.Week != week {
 		if st.Engaged {
 			cleared := st.Order - 1
+			if cleared >= leLevels {
+				st.BestFullClear = max(st.BestFullClear, st.Diff)
+			}
 			if tier := leTier(cleared); tier > 0 && !st.Claimed {
 				reward := leCfg.Rewards[min(st.Diff, int64(len(leCfg.Rewards)))-1][tier-1].Reward
 				m := store.Mail{SrvID: role.SrvID, Subject: "试炼之境结算奖励", Content: "上一期试炼之境你通关了" + itoa64(cleared) + "关，这是结算奖励。",
@@ -347,6 +351,9 @@ func (l *leSvc) settle(s *gateway.Session, order, damage int64, slots []store.Fo
 		won := damage >= hp
 		if won {
 			st.Order, st.Left = order+1, 0
+			if order == leLevels {
+				st.BestFullClear = max(st.BestFullClear, st.Diff)
+			}
 			st.Bosses++
 			if st.Used == nil {
 				st.Used = map[int64]int64{}

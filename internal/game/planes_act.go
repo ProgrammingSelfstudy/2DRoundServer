@@ -414,8 +414,13 @@ func (p *plSvc) settleFight(s *gateway.Session, floor, index int64, fighters []p
 			return nil
 		}
 		st.Val++
-		if st.Max > 0 && st.Val >= st.Max {
-			st.CanReward[strconv.FormatInt(st.Dun, 10)] = true
+		if st.Max > 0 && st.Val == st.Max {
+			key := strconv.FormatInt(st.Dun, 10)
+			if st.FullClears == nil {
+				st.FullClears = map[string]int64{}
+			}
+			st.FullClears[key] = max(st.FullClears[key], int64(b2i(st.CanReward[key]))) + 1
+			st.CanReward[key] = true
 		}
 		return p.finish(s, st, f, t)
 	})

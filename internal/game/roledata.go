@@ -90,6 +90,10 @@ func (l *Login) roleDataRequest(s *gateway.Session, _ proto.Message) error {
 	if err != nil {
 		return err
 	}
+	onboarding, err := l.Store.Onboarding(fresh.RID)
+	if err != nil {
+		return err
+	}
 	if err := sendRoleBase(l.Store, s, fresh); err != nil {
 		return err
 	}
@@ -123,8 +127,7 @@ func (l *Login) roleDataRequest(s *gateway.Session, _ proto.Message) error {
 	}
 	// 10304 is a pure server push (the client never requests it): on receipt the
 	// client creates the main city scene (main_scene_controller.lua handle10304).
-	// play_video=0 skips the intro video.
-	if err := s.Send(10304, proto.Message{"play_video": 0}); err != nil {
+	if err := s.Send(10304, proto.Message{"play_video": b2i(onboarding.Phase == store.OnboardingBlack)}); err != nil {
 		return err
 	}
 	if err := pushEnterState(s, l.Store, fresh); err != nil {
@@ -135,13 +138,36 @@ func (l *Login) roleDataRequest(s *gateway.Session, _ proto.Message) error {
 			return err
 		}
 	}
-	if err := l.askForName(s, fresh); err != nil {
+	if err := l.resumeOpening(s, fresh, onboarding); err != nil {
 		return err
 	}
 	if l.Chat != nil {
 		return l.Chat.Deliver(s)
 	}
 	return nil
+}
+
+func (l *Login) resumeOpening(s *gateway.Session, role *store.Role, state store.Onboarding) error {
+	switch state.Phase {
+	case store.OnboardingNone:
+		return l.askForName(s, role)
+	case store.OnboardingName:
+		if role.Renamed != 0 {
+			if err := l.giveStarter(s, role); err != nil {
+				return err
+			}
+			return l.completeOpeningName(s, role, state)
+		}
+	case store.OnboardingFight:
+		d, err := dramaState(l.Store, role.RID)
+		if err != nil {
+			return err
+		}
+		if changed, err := advanceOriginalVictory(s, l.Store, state, clearedMax(d)); err != nil || changed {
+			return err
+		}
+	}
+	return pushOriginalOnboarding(s, l.Store, state)
 }
 
 // pushEnterState sends the pushes the original makes right after 10304 whose content does not

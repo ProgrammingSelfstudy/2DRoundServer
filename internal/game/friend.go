@@ -3,6 +3,7 @@ package game
 import (
 	"errors"
 	"log"
+	"strings"
 	"time"
 
 	"2droundserver/internal/gateway"
@@ -16,8 +17,8 @@ const maxFriends = 50
 
 // FriendService implements the friend list: requests, accepting and refusing,
 // deleting, searching and recommending, plus the online / offline notices.
-// Friends live on one server; the client's (srv_id, rid) pairs must name this
-// gateway's server.
+// H5 friendships can span realms in the same store. The hub pushes only to
+// sessions on this gateway.
 type FriendService struct {
 	Store *store.Store
 	SrvID string
@@ -86,11 +87,15 @@ func (f *FriendService) push(rid int64, cmd uint16, msg proto.Message) {
 
 // target loads the role a request names, which must be on this server and usable.
 func (f *FriendService) target(rid int64, srvID string) (*store.Role, string) {
-	if srvID != f.SrvID {
+	return f.friendTarget(rid, srvID, false)
+}
+
+func (f *FriendService) friendTarget(rid int64, srvID string, crossRealm bool) (*store.Role, string) {
+	if srvID != f.SrvID && !crossRealm {
 		return nil, "暂不支持跨服好友"
 	}
 	r, err := f.Store.RoleByID(rid)
-	if err != nil || r.SrvID != f.SrvID || r.Status != 1 {
+	if err != nil || r.SrvID != srvID || r.Status != 1 {
 		return nil, "玩家不存在"
 	}
 	return r, ""
@@ -128,9 +133,14 @@ func (f *FriendService) search(s *gateway.Session, req proto.Message) error {
 		return nil
 	}
 	found := []store.Role{}
-	if name := req.Str("name"); name != "" {
+	if name := strings.TrimSpace(req.Str("name")); name != "" {
 		var err error
-		if found, err = f.Store.SearchRolesByName(f.SrvID, name, 26); err != nil {
+		if isH5RoleSession(s) {
+			found, err = f.Store.SearchRealmFriends(me.RID, me.SrvID, name, 26)
+		} else {
+			found, err = f.Store.SearchRolesByName(f.SrvID, name, 26)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -152,8 +162,8 @@ func (f *FriendService) recommend(s *gateway.Session, _ proto.Message) error {
 // ---- requests ----
 
 // ask sends a friend request from me to the role rid; msg says why not when ok is false.
-func (f *FriendService) ask(me *store.Role, rid int64, srvID string) (msg string, ok bool, err error) {
-	t, why := f.target(rid, srvID)
+func (f *FriendService) ask(me *store.Role, rid int64, srvID string, crossRealm bool) (msg string, ok bool, err error) {
+	t, why := f.friendTarget(rid, srvID, crossRealm)
 	switch {
 	case t == nil:
 		return why, false, nil
@@ -201,7 +211,7 @@ func (f *FriendService) add(s *gateway.Session, req proto.Message) error {
 	if me == nil {
 		return nil
 	}
-	msg, ok, err := f.ask(me, req.Int("rid"), req.Str("srv_id"))
+	msg, ok, err := f.ask(me, req.Int("rid"), req.Str("srv_id"), isH5RoleSession(s))
 	if err != nil {
 		return err
 	}
@@ -215,7 +225,7 @@ func (f *FriendService) batchAdd(s *gateway.Session, req proto.Message) error {
 	}
 	sent := 0
 	for _, e := range req.Arr("role_ids") {
-		_, ok, err := f.ask(me, e.Int("rid"), e.Str("srv_id"))
+		_, ok, err := f.ask(me, e.Int("rid"), e.Str("srv_id"), isH5RoleSession(s))
 		if err != nil {
 			return err
 		}
@@ -261,8 +271,11 @@ func (f *FriendService) accept(s *gateway.Session, req proto.Message) error {
 	reply := func(ok bool, msg string) error {
 		return s.Send(13305, proto.Message{"rid": rid, "srv_id": srvID, "code": b2i(ok), "msg": msg})
 	}
-	if srvID != f.SrvID {
-		return reply(false, "暂不支持跨服好友")
+	if _, why := f.friendTarget(rid, srvID, isH5RoleSession(s)); why != "" {
+		if why == "玩家不存在" {
+			why = "该申请已失效"
+		}
+		return reply(false, why)
 	}
 	if req.Int("agreed") != 1 {
 		if _, err := f.Store.DeclineFriendRequest(rid, me.RID); err != nil {
@@ -290,13 +303,13 @@ func (f *FriendService) acceptAll(s *gateway.Session, req proto.Message) error {
 	}
 	done := []proto.Message{}
 	for _, e := range req.Arr("role_ids") {
-		if e.Str("srv_id") != f.SrvID {
+		if _, why := f.friendTarget(e.Int("rid"), e.Str("srv_id"), isH5RoleSession(s)); why != "" {
 			continue
 		}
 		if _, ok, err := f.befriend(me, e.Int("rid")); err != nil {
 			return err
 		} else if ok {
-			done = append(done, proto.Message{"rid": e.Int("rid"), "srv_id": f.SrvID})
+			done = append(done, proto.Message{"rid": e.Int("rid"), "srv_id": e.Str("srv_id")})
 		}
 	}
 	if err := s.Send(13334, proto.Message{"role_ids": done}); err != nil {
@@ -327,7 +340,7 @@ func (f *FriendService) remove(s *gateway.Session, req proto.Message) error {
 	reply := func(ok bool, msg string) error {
 		return s.Send(13307, proto.Message{"code": b2i(ok), "msg": msg, "rid": rid, "srv_id": srvID})
 	}
-	if srvID != f.SrvID {
+	if _, why := f.friendTarget(rid, srvID, isH5RoleSession(s)); why != "" {
 		return reply(false, "对方不是你的好友")
 	}
 	gone, err := f.Store.DeleteFriend(me.RID, rid)
@@ -337,7 +350,7 @@ func (f *FriendService) remove(s *gateway.Session, req proto.Message) error {
 	if !gone {
 		return reply(false, "对方不是你的好友")
 	}
-	f.push(rid, 13308, proto.Message{"rid": me.RID, "srv_id": f.SrvID})
+	f.push(rid, 13308, proto.Message{"rid": me.RID, "srv_id": me.SrvID})
 	return reply(true, "删除成功")
 }
 

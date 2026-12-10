@@ -44,6 +44,8 @@ type Login struct {
 	Chat *ChatService
 	// NewRoleFlow asks a brand-new role to name itself (10342) once its main city is up.
 	NewRoleFlow bool
+	// OriginalOnboarding enrolls new H5 roles when the local game asks for a placeholder name.
+	OriginalOnboarding bool
 }
 
 func (l *Login) Register(r *gateway.Router) {
@@ -97,6 +99,9 @@ func (l *Login) roleList(s *gateway.Session, req proto.Message) error {
 		return reply1164(s, codeFail, "已进入角色，切换账号请重新连接", nil)
 	}
 	if want := args["enter_srv_id"]; want != "" && want != l.SrvID {
+		if acc.Platform == store.PlatformH5 {
+			return reply1164(s, codeFail, "当前网关不服务所选区服", nil)
+		}
 		l.Log.Printf("1164: client asked for %q, this gateway serves %q", want, l.SrvID)
 	}
 	s.SetAccount(acc)
@@ -156,7 +161,9 @@ func (l *Login) createRole(s *gateway.Session, req proto.Message) error {
 	}
 	// face_id is not part of the create request, so it starts at 0.
 	var role *store.Role
-	if name == "" {
+	if name == "" && l.OriginalOnboarding && acc.Platform == store.PlatformH5 {
+		role, err = l.Store.CreateOnboardingRole(acc.ID, l.SrvID, "玩家", int(req.Int("sex")), int(req.Int("career")), 0)
+	} else if name == "" {
 		role, err = l.Store.CreateRoleAutoName(acc.ID, l.SrvID, "玩家", int(req.Int("sex")), int(req.Int("career")), 0)
 	} else {
 		role, err = l.Store.CreateRole(acc.ID, l.SrvID, name, int(req.Int("sex")), int(req.Int("career")), 0)
@@ -233,10 +240,16 @@ func (l *Login) rename(s *gateway.Session, req proto.Message) error {
 	}
 	name, sex := req.Str("name"), int(req.Int("sex"))
 	h5 := isH5RoleSession(s)
+	onboarding, err := l.Store.Onboarding(fresh.RID)
+	if err != nil {
+		return err
+	}
 	switch {
+	case onboarding.Phase == store.OnboardingBlack || onboarding.Phase == store.OnboardingIntro:
+		return reply(codeFail, "请先完成开场剧情", fresh)
 	case !validName(name) || h5 && utf8.RuneCountInString(name) > 6:
 		return reply(codeFail, "角色名不合法", fresh)
-	case fresh.Renamed == 0 && sex != 0 && sex != 1:
+	case fresh.Renamed == 0 && sex != 0 && sex != 1 && !(onboarding.Phase == store.OnboardingName && sex == 2):
 		return reply(codeFail, "请选择性别", fresh)
 	case fresh.Renamed == 1 && name == fresh.Name:
 		return reply(codeFail, "新名字与当前名字相同", fresh)
@@ -278,10 +291,24 @@ func (l *Login) rename(s *gateway.Session, req proto.Message) error {
 			return err
 		}
 	}
-	if err := reply(codeOK, msg, updated); err != nil || !paid {
+	if err := reply(codeOK, msg, updated); err != nil {
 		return err
 	}
-	return sendAssets(s, l.Store, updated.RID)
+	if onboarding.Phase == store.OnboardingName {
+		return l.completeOpeningName(s, updated, onboarding)
+	}
+	if paid {
+		return sendAssets(s, l.Store, updated.RID)
+	}
+	return nil
+}
+
+func (l *Login) completeOpeningName(s *gateway.Session, role *store.Role, from store.Onboarding) error {
+	changed, err := l.Store.AdvanceOnboarding(role.RID, from, store.OnboardingRecruitStory, 0)
+	if err != nil || !changed {
+		return err
+	}
+	return pushOriginalOnboarding(s, l.Store, store.Onboarding{Phase: store.OnboardingRecruitStory})
 }
 
 // giveStarter grants a role its starter hero when it has none yet and tells the

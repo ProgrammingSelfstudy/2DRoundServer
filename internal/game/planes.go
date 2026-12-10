@@ -51,6 +51,7 @@ type plState struct {
 	BuffTile          int64
 	Val, Max          int64
 	CanReward, Taken  map[string]bool
+	FullClears        map[string]int64
 	NextHire          int64
 }
 
@@ -108,7 +109,7 @@ func (p *plSvc) with(s *gateway.Session, fn func(role *store.Role, st *plState) 
 		st.Taken = map[string]bool{}
 	}
 	if round, _ := plRound(s.Now()); st.Round != round { // the dungeons start over; what was taken for good stays
-		*st = plState{Round: round, CanReward: st.CanReward, Taken: st.Taken}
+		*st = plState{Round: round, CanReward: st.CanReward, Taken: st.Taken, FullClears: st.FullClears}
 	}
 	if err := fn(role, st); err != nil {
 		return err

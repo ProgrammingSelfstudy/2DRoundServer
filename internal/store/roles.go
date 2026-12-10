@@ -219,6 +219,14 @@ func (s *Store) ListRoles(q string, limit, offset int) ([]Role, int, error) {
 // create the role first and ask the player for a name afterwards. The row is
 // inserted under a temporary unique name and renamed in the same transaction.
 func (s *Store) CreateRoleAutoName(accountID int64, srvID, prefix string, sex, career, faceID int) (*Role, error) {
+	return s.createRoleAutoName(accountID, srvID, prefix, sex, career, faceID, false)
+}
+
+func (s *Store) CreateOnboardingRole(accountID int64, srvID, prefix string, sex, career, faceID int) (*Role, error) {
+	return s.createRoleAutoName(accountID, srvID, prefix, sex, career, faceID, true)
+}
+
+func (s *Store) createRoleAutoName(accountID int64, srvID, prefix string, sex, career, faceID int, onboarding bool) (*Role, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -244,18 +252,23 @@ func (s *Store) CreateRoleAutoName(accountID int64, srvID, prefix string, sex, c
 			return nil, err
 		}
 	}
+	if onboarding {
+		if _, err := tx.Exec(`INSERT INTO role_onboarding(rid,phase) VALUES(?,?)`, rid, OnboardingBlack); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.RoleByID(rid)
 }
 
-// MarkStaleSessionsOffline sets the logout time of every role that has logged in
+// MarkStaleSessionsOffline sets the logout time of the realm's roles that logged in
 // after its last recorded logout: those are sessions that ended without the gateway
 // seeing it (it was killed or crashed). Their real end is not known; now is the
 // latest it can have been. It returns how many roles were fixed.
-func (s *Store) MarkStaleSessionsOffline() (int64, error) {
-	res, err := s.db.Exec(`UPDATE roles SET last_logout_at=? WHERE last_login_at > last_logout_at`, s.unix())
+func (s *Store) MarkStaleSessionsOffline(realm string) (int64, error) {
+	res, err := s.db.Exec(`UPDATE roles SET last_logout_at=? WHERE srv_id=? AND last_login_at > last_logout_at`, s.unix(), realm)
 	if err != nil {
 		return 0, err
 	}

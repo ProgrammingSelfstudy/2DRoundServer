@@ -252,6 +252,11 @@ func (f *fightSim) skillOpening() *skillOpening {
 }
 
 func withPublishedSkills(intro proto.Message, rounds []fightRound) proto.Message {
+	if last := finalTrialCombat(rounds); last[0].Balance {
+		out := maps.Clone(intro)
+		out["string_ext_args"] = append(slices.Clone(intro.Arr("string_ext_args")), proto.Message{"param": fmt.Sprintf("h5.trial.balance.%d", balanceRound)})
+		intro = out
+	}
 	if len(rounds) == 0 || rounds[0].skillOpening == nil {
 		return intro
 	}
@@ -397,6 +402,14 @@ func (f *fightSim) bookPlays(events []skillbook.Event) []proto.Message {
 			t.taken += e.Amount
 			if knownActor && caster.ours != t.ours {
 				caster.damage += e.Amount
+				if e.Type == "dot" {
+					for _, status := range f.book.library.Config.Statuses {
+						if status.ID == e.Status {
+							f.recordTrialDamage(caster.ours, trialDamageType(buffRule{Kind: "dot", Name: status.Name}), e.Amount)
+							break
+						}
+					}
+				}
 			}
 		case "heal", "hot", "revive":
 			delta = e.Amount

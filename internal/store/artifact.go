@@ -22,10 +22,11 @@ type ArtPiece struct {
 
 // ArtifactDoc is the whole module state.
 type ArtifactDoc struct {
-	Next    map[int64]int64 // base -> last serial given
-	Pieces  []ArtPiece
-	Lucky   int64           // 熔炼值: what failed compositions have gathered
-	Recasts map[int64]int64 // base -> recasts since the last guaranteed rare skill
+	Next                       map[int64]int64 // base -> last serial given
+	Pieces                     []ArtPiece
+	Lucky                      int64           // 熔炼值: what failed compositions have gathered
+	Recasts                    map[int64]int64 // base -> recasts since the last guaranteed rare skill
+	TrialSwiftness, TrialCombo bool
 }
 
 // ArtifactsOf loads a role's artifact state.

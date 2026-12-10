@@ -81,11 +81,16 @@ func (c *caConf) days() []int64 {
 }
 
 var (
-	caMinLev    = caCfg.num("lev_limt")
-	caInitScore = caCfg.num("init_score")
-	caMinScore  = caCfg.num("min_score")
-	caRankMin   = caCfg.num("in_rank_min_score")
-	caRankMax   = caCfg.num("rank_number")
+	caMinLev     = caCfg.num("lev_limt")
+	caInitScore  = caCfg.num("init_score")
+	caMinScore   = caCfg.num("min_score")
+	caRankMin    = caCfg.num("in_rank_min_score")
+	caRankMax    = caCfg.num("rank_number")
+	caRobotLooks = func() []int64 {
+		var looks []int64
+		_ = json.Unmarshal(caCfg.Const["robot_body"], &looks)
+		return looks
+	}()
 )
 
 // caForm is one team of a saved line-up: the heroes by partner id.
@@ -127,24 +132,25 @@ type caCard struct {
 }
 
 type caRole struct {
-	RID         int64
-	SrvID, Name string
-	Lev, Face   int64
-	Season      int64
-	Score       int64
-	Fought      bool // fought in the season: only then it is ranked
-	Wins, Loses int64
-	Best        int64 // best rank of the season
-	Day, Used   int64
-	Taken       []int64 // daily boxes taken today
-	Atk, Def    []caForm
-	Opps        []caOpp
-	RefAt       int64
-	Auto        bool
-	Fights      int64 // challenges of the season
-	Cards       []caCard
-	Logs        []caLog
-	NextLog     int64
+	RID                  int64
+	SrvID, Name          string
+	Lev, Face            int64
+	Season               int64
+	Score                int64
+	Fought               bool // fought in the season: only then it is ranked
+	Wins, Loses          int64
+	Best                 int64 // best rank of the season
+	TrialWins, BestFinal int64
+	Day, Used            int64
+	Taken                []int64 // daily boxes taken today
+	Atk, Def             []caForm
+	Opps                 []caOpp
+	RefAt                int64
+	Auto                 bool
+	Fights               int64 // challenges of the season
+	Cards                []caCard
+	Logs                 []caLog
+	NextLog              int64
 }
 
 type caHonoured struct {
@@ -283,6 +289,7 @@ func (c *caSvc) board(srv string, now time.Time) (*caBoard, error) {
 			return nil, err
 		}
 		for _, r := range old {
+			r.TrialWins = max(r.TrialWins, r.Wins)
 			r.Season, r.Score, r.Fought, r.Wins, r.Loses, r.Best, r.Fights = key, caInitScore, false, 0, 0, 0, 0
 			r.Opps, r.Cards = nil, nil
 		}
@@ -300,6 +307,9 @@ func (c *caSvc) settle(srv string, b *caBoard, roles []*caRole) error {
 	b.Honour = nil
 	for i, r := range ranked {
 		rank := int64(i + 1)
+		if r.BestFinal == 0 || rank < r.BestFinal {
+			r.BestFinal = rank
+		}
 		if rank <= caHonour {
 			b.Honour = append(b.Honour, caHonoured{RID: r.RID, Rank: rank, SrvID: r.SrvID, Name: r.Name})
 		}
@@ -592,7 +602,11 @@ func (c *caSvc) mainMessage(cx *caCtx) proto.Message {
 }
 
 func oppMessage(o caOpp) proto.Message {
-	return proto.Message{"idx": o.Idx, "rid": o.RID, "srv_id": o.SrvID, "name": o.Name, "lev": o.Lev, "sex": o.Sex, "face": o.Face, "look": 0,
+	look := defaultLookID(int(o.Face))
+	if o.Robot && len(caRobotLooks) > 0 {
+		look = caRobotLooks[(o.RID+o.Score)%int64(len(caRobotLooks))]
+	}
+	return proto.Message{"idx": o.Idx, "rid": o.RID, "srv_id": o.SrvID, "name": o.Name, "lev": o.Lev, "sex": o.Sex, "face": o.Face, "look": look,
 		"power": o.Power, "score": o.Score, "face_update_time": 0, "face_file": ""}
 }
 
@@ -652,7 +666,7 @@ func formsMessage(ts []caTeamData) []proto.Message {
 func (c *caSvc) forms(s *gateway.Session, cx *caCtx, req proto.Message) error {
 	typ := req.Int("type")
 	saved := cx.me.Atk
-	if typ == 2 {
+	if typ == 2 || len(saved) == 0 {
 		saved = cx.me.Def
 	}
 	ts, err := c.teamsOf(cx.role.RID, saved)
@@ -1110,12 +1124,14 @@ func (c *caSvc) challenge(s *gateway.Session, cx *caCtx, req proto.Message) erro
 	if plan.won {
 		get = arenaGain(me.Score, opp.Score)
 		me.Score += get
+		me.TrialWins = max(me.TrialWins, me.Wins) + 1
 		me.Wins++
 	} else {
 		me.Loses++
 	}
 	me.Fought = true
 	me.Used++
+	me.Auto = req.Int("is_auto") == 1 && me.Fights >= caCfg.num("arena_skip_count")
 	me.Fights++
 	if !opp.Robot {
 		if fr := cx.b.Roles[opp.RID]; fr != nil && plan.won {
@@ -1158,7 +1174,7 @@ func (c *caSvc) challenge(s *gateway.Session, cx *caCtx, req proto.Message) erro
 	}
 	// the first team that really fought is played for the role; a fight settled without one is told at once
 	for i := range plan.rounds {
-		if plan.rounds[i] != nil && !(me.Auto && me.Fights > caCfg.num("arena_skip_count")) {
+		if plan.rounds[i] != nil && !me.Auto {
 			return fightServiceOf(c.st).begin(s, cx.role, caCombat, plan.intros[i], plan.rounds[i], plan.duels[i].Ret == 1, settle)
 		}
 	}

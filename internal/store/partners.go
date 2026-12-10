@@ -80,6 +80,15 @@ func (s *Store) GrantStarterPartners(rid int64, seeds []PartnerSeed) (bool, erro
 
 // GrantStarterPartnersBy is GrantStarterPartners with the seeds chosen by the platform of the role's account; pick runs only when it grants.
 func (s *Store) GrantStarterPartnersBy(rid int64, pick func(platform string) []PartnerSeed) (bool, error) {
+	return s.grantStarterPartners(rid, pick, false)
+}
+
+// GrantOnboardingStarter also creates the starter's single-slot campaign team.
+func (s *Store) GrantOnboardingStarter(rid int64, seed PartnerSeed) (bool, error) {
+	return s.grantStarterPartners(rid, func(string) []PartnerSeed { return []PartnerSeed{seed} }, true)
+}
+
+func (s *Store) grantStarterPartners(rid int64, pick func(platform string) []PartnerSeed, formation bool) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
@@ -97,8 +106,21 @@ func (s *Store) GrantStarterPartnersBy(rid int64, pick func(platform string) []P
 		return false, err
 	}
 	for _, sd := range pick(platform) {
-		if _, err := tx.Exec(`INSERT INTO partners(rid,bid,lev,star,created_at) VALUES(?,?,1,?,?)`, rid, sd.BID, sd.Star, s.unix()); err != nil {
+		partner, err := tx.Exec(`INSERT INTO partners(rid,bid,lev,star,created_at) VALUES(?,?,1,?,?)`, rid, sd.BID, sd.Star, s.unix())
+		if err != nil {
 			return false, err
+		}
+		if formation {
+			id, err := partner.LastInsertId()
+			if err != nil {
+				return false, err
+			}
+			if _, err := tx.Exec(`INSERT INTO formations(rid,type,formation_type,hallows_id) VALUES(?,0,1,0) ON CONFLICT DO NOTHING`, rid); err != nil {
+				return false, err
+			}
+			if _, err := tx.Exec(`INSERT INTO formation_slots(rid,type,pos,partner_id) VALUES(?,0,1,?) ON CONFLICT DO NOTHING`, rid, id); err != nil {
+				return false, err
+			}
 		}
 	}
 	return true, tx.Commit()
@@ -213,7 +235,7 @@ func spendTx(tx *sql.Tx, rid int64, assets, items map[int64]int64) error {
 // when the hero is no longer at fromStar, a consumed hero is gone (or is the
 // hero itself) or the role cannot pay.
 func (s *Store) AscendPartner(rid, partnerID int64, fromStar int, consumed []int64, assets, items, gainAssets, gainItems map[int64]int64) error {
-	_, err := s.ascendPartner(rid, partnerID, fromStar, consumed, assets, items, gainAssets, gainItems, nil)
+	_, err := s.AscendPartnerAndSave(rid, partnerID, fromStar, consumed, assets, items, gainAssets, gainItems, nil, nil)
 	return err
 }
 
@@ -223,10 +245,13 @@ func (s *Store) AscendH5Partner(rid, partnerID int64, fromStar int, consumed []i
 	if _, ok := roster[partnerID]; !ok {
 		return nil, ErrConflict
 	}
-	return s.ascendPartner(rid, partnerID, fromStar, consumed, assets, items, gainAssets, gainItems, roster)
+	return s.AscendPartnerAndSave(rid, partnerID, fromStar, consumed, assets, items, gainAssets, gainItems, roster, nil)
 }
 
-func (s *Store) ascendPartner(rid, partnerID int64, fromStar int, consumed []int64, assets, items, gainAssets, gainItems map[int64]int64, roster map[int64]Partner) (map[int64]int64, error) {
+// AscendPartnerAndSave adds activity progress to the ascension transaction.
+// When roster is supplied it checks that the planned H5 heroes still match.
+func (s *Store) AscendPartnerAndSave(rid, partnerID int64, fromStar int, consumed []int64, assets, items, gainAssets, gainItems map[int64]int64,
+	roster map[int64]Partner, save func(*Store) error) (map[int64]int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -281,6 +306,12 @@ func (s *Store) ascendPartner(rid, partnerID int64, fromStar int, consumed []int
 	if err := creditTx(tx, rid, nil, worn); err != nil {
 		return nil, err
 	}
+	if save != nil {
+		scoped := &Store{db: &transactionDB{tx}, now: s.now}
+		if err := save(scoped); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -310,8 +341,10 @@ type SummonResult struct {
 	GainItems          map[int64]int64
 	FreeGroup, FreeDay int64        // FreeGroup 0 = not a free summon
 	Elite              *EliteSummon // the elite summon state after the draws, saved with them
+	Onboarding         bool         // fixed first recruit, committed with the hero and the free draw
 	// AdvancedDraw runs after payment inside the write transaction, so simultaneous draws use successive counters.
 	AdvancedDraw func(misses int) (seeds []PartnerSeed, gainItems map[int64]int64, next int, err error)
+	SaveProgress func(*Store) error
 	Capacity     int
 }
 
@@ -324,6 +357,18 @@ func (s *Store) Summon(rid int64, r SummonResult) ([]Partner, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if r.Onboarding {
+		result, err := tx.Exec(`UPDATE role_onboarding SET summoned=1 WHERE rid=? AND phase=? AND summoned=0`, rid, OnboardingRecruit)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			if err != nil {
+				return nil, err
+			}
+			return nil, ErrConflict
+		}
+	}
 	if r.FreeGroup != 0 {
 		if _, err := tx.Exec(`INSERT INTO summon_free(rid,group_id,day) VALUES(?,?,?)`, rid, r.FreeGroup, r.FreeDay); err != nil {
 			if isUnique(err) {
@@ -369,6 +414,12 @@ func (s *Store) Summon(rid int64, r SummonResult) ([]Partner, error) {
 	}
 	if r.Elite != nil {
 		if err := saveEliteTx(tx, rid, *r.Elite); err != nil {
+			return nil, err
+		}
+	}
+	if r.SaveProgress != nil {
+		scoped := &Store{db: &transactionDB{tx}, now: s.now}
+		if err := r.SaveProgress(scoped); err != nil {
 			return nil, err
 		}
 	}

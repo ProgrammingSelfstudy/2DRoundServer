@@ -1,6 +1,7 @@
 package game
 
 import (
+	"encoding/json"
 	"sort"
 	"testing"
 	"time"
@@ -10,8 +11,26 @@ import (
 )
 
 func TestVoyageOrderLifecycle(t *testing.T) {
+	t.Run("regular", func(t *testing.T) { testVoyageOrderLifecycle(t, false) })
+	t.Run("activity", func(t *testing.T) { testVoyageOrderLifecycle(t, true) })
+}
+
+func testVoyageOrderLifecycle(t *testing.T, seasonal bool) {
 	e := newEnv(t, 100*time.Hour)
 	c, role := e.enter("vy", "出海人")
+	if seasonal {
+		spec, err := json.Marshal(ActivitySpec{Title: "远航夺宝", CliType: 13, PanelType: 16, Aims: []ActivityAim{
+			{ID: 1, Str: "累计远航1次", Event: activityVoyage, Target: 1, Rewards: [][2]int64{{25902, 5}}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.addActivity(t, store.Activity{SrvID: role.SrvID, BID: actVoyage, CampID: actVoyage, Status: 1, Spec: string(spec)})
+	}
+	c.send(23805, nil)
+	if flag := c.waitFor(23805).Int("flag"); flag != int64(b2i(seasonal)) {
+		t.Fatalf("discount flag: %d", flag)
+	}
 	var seeds []store.PartnerSeed
 	var bids []int64 // the map has no order, and the second hero must come after a camp 1 one
 	for bid := range partnerTable {
@@ -78,8 +97,20 @@ func TestVoyageOrderLifecycle(t *testing.T) {
 		t.Fatalf("award: %v", items)
 	}
 	assets, _ := e.st.RoleAssets(role.RID)
-	if assets[7] != 3000 {
-		t.Fatalf("coins: %v", assets)
+	wantEnergy := int64(3000)
+	if seasonal {
+		wantEnergy = 3200
+		c.send(16603, proto.Message{"bid": actVoyage})
+		if detail := c.waitFor(16603); detail.Int("finish") != 1 || detail.Arr("aim_list")[0].Int("status") != aimReady {
+			t.Fatalf("dispatch event and duplicate rejection: %v", detail)
+		}
+		c.send(16604, proto.Message{"bid": actVoyage, "aim": 1})
+		if reply := c.waitFor(16604); reply.Int("code") != 1 {
+			t.Fatalf("activity claim: %v", reply)
+		}
+	}
+	if assets[7] != wantEnergy {
+		t.Fatalf("energy: want %d, got %v", wantEnergy, assets)
 	}
 }
 

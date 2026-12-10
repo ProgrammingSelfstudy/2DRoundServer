@@ -279,12 +279,22 @@ func RegisterPartnerStar(r *gateway.Router, st *store.Store) {
 		if err != nil {
 			return err
 		}
-		var worn map[int64]int64
-		if h5 {
-			worn, err = st.AscendH5Partner(role.RID, p.PartnerID, p.Star, consumed, assets, items, gainAssets, gainItems, owned)
-		} else {
-			err = st.AscendPartner(role.RID, p.PartnerID, p.Star, consumed, assets, items, gainAssets, gainItems)
+		var ready []proto.Message
+		var save func(*store.Store) error
+		switch target := p.Star + 1; target {
+		case 9, 10, 13:
+			label := "evt_holiday_star_" + strconv.Itoa(target)
+			save = func(scoped *store.Store) error {
+				updates, err := recordActivityEvent(scoped, role, s.Now(), label, 1)
+				ready = updates
+				return err
+			}
 		}
+		var roster map[int64]store.Partner
+		if h5 {
+			roster = owned
+		}
+		worn, err := st.AscendPartnerAndSave(role.RID, p.PartnerID, p.Star, consumed, assets, items, gainAssets, gainItems, roster, save)
 		if err != nil {
 			if errors.Is(err, store.ErrConflict) {
 				return reply(0, "所需材料不足")
@@ -355,6 +365,9 @@ func RegisterPartnerStar(r *gateway.Router, st *store.Store) {
 			if err := sendPowerIfHigh(s, st, role.RID, rolePower(all)); err != nil {
 				return err
 			}
+		}
+		if err := pushActivityProgress(s, ready); err != nil {
+			return err
 		}
 		return CheckLimitGifts(s, st, s.Now()) // a star that opens a limited gift
 	})

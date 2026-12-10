@@ -188,3 +188,335 @@ func TestActivityWatchTellsAboutChanges(t *testing.T) {
 		t.Fatalf("16607: %v", r)
 	}
 }
+
+func TestActivityLoginGiftCountsOncePerChinaDay(t *testing.T) {
+	e := newEnv(t, time.Minute)
+	now := time.Date(2026, 10, 27, 23, 58, 0, 0, dayZone)
+	e.setNow(now)
+	spec, err := json.Marshal(ActivitySpec{Title: "五一签到", CliType: 15, PanelType: 16, Aims: []ActivityAim{
+		{ID: 1, Str: "累计登陆1天", Event: evtLoaded, Target: 1, Rewards: [][2]int64{{10450, 500}, {10408, 2}}},
+		{ID: 2, Str: "累计登陆2天", Event: evtLoaded, Target: 2, Rewards: [][2]int64{{10450, 500}, {10408, 2}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.addActivity(t, store.Activity{BID: actLoginGift, CampID: 17122, Status: 1, StartAt: now.Add(-time.Hour).Unix(),
+		EndAt: now.Add(7 * 24 * time.Hour).Unix(), Spec: string(spec)})
+	c, role := e.enter("active-login", "签到人")
+	loadCity := func(want int64) {
+		c.send(10300, nil)
+		if red := c.waitFor(16606); red.Int("bid") != actLoginGift || red.Int("can_get_num") != want {
+			t.Fatalf("activity on city entry: %v", red)
+		}
+	}
+	read := func(days, first, second int64) {
+		c.send(16603, proto.Message{"bid": actLoginGift})
+		got := c.waitFor(16603)
+		aims := got.Arr("aim_list")
+		if got.Int("finish") != days || len(aims) != 2 || aims[0].Int("status") != first || aims[1].Int("status") != second || len(aims[0].Arr("aim_args")) != 0 {
+			t.Fatalf("sign-in detail: %v", got)
+		}
+	}
+	loadCity(1)
+	read(1, aimReady, aimOpen)
+	c.send(16604, proto.Message{"bid": actLoginGift, "aim": 1})
+	if r := c.waitFor(16604); r.Int("code") != 1 {
+		t.Fatalf("claim: %v", r)
+	}
+	c.waitFor(16603)
+	c.waitFor(16606)
+	loadCity(0)
+	read(1, aimClaimed, aimOpen)
+	e.setNow(now.Add(3 * time.Minute))
+	c, _ = e.dialSameRole("active-login", role)
+	loadCity(1)
+	read(2, aimClaimed, aimReady)
+	c.send(16604, proto.Message{"bid": actLoginGift, "aim": 1})
+	if r := c.waitFor(16604); r.Int("code") != 0 {
+		t.Fatalf("claim replay: %v", r)
+	}
+	if items, err := e.st.RoleItems(role.RID); err != nil || items[10450] != 500 || items[10408] != 2 {
+		t.Fatalf("claim durable: %v, %v", items, err)
+	}
+}
+
+func TestActivityQuickBattleAndRewardPeriod(t *testing.T) {
+	e := newEnv(t, time.Minute)
+	now := actNow
+	e.setNow(now)
+	c, role := e.enter("active-quick", "速战人")
+	atDungeon(t, e, role.RID, 10030, false)
+	spec, err := json.Marshal(ActivitySpec{Title: "速战达人", CliType: 13, PanelType: 16, Aims: []ActivityAim{
+		{ID: 1, Str: "快速作战1次", Event: questFastCombat, Target: 1, Rewards: [][2]int64{{26902, 5}, {37001, 1}, {22, 50000}}},
+		{ID: 2, Str: "快速作战4次", Event: questFastCombat, Target: 4, Rewards: [][2]int64{{26902, 5}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.addActivity(t, store.Activity{SrvID: role.SrvID, BID: actSpeedFight, CampID: 49868, Status: 1, EndAt: now.Add(48 * time.Hour).Unix(), Spec: string(spec)})
+	quickState := func(free, holiday int64) {
+		c.send(13006, nil)
+		if r := c.waitFor(13006); r.Int("fast_combat_free_num") != free || r.Int("is_holiday") != holiday {
+			t.Fatalf("quick state: %v", r)
+		}
+	}
+	quickState(2, 1)
+	c.send(13004, nil)
+	if r := c.waitFor(13004); r.Int("code") != 1 {
+		t.Fatalf("quick result: %v", r)
+	}
+	if r := c.waitFor(16606); r.Int("bid") != actSpeedFight || r.Int("can_get_num") != 1 {
+		t.Fatalf("quick progress: %v", r)
+	}
+	quickState(1, 1)
+	e.setNow(now.Add(25 * time.Hour))
+	quickState(1, 0)
+	c.send(13004, nil)
+	if r := c.waitFor(13004); r.Int("code") != 1 {
+		t.Fatalf("normal quick battle during reward period: %v", r)
+	}
+	c.send(16603, proto.Message{"bid": actSpeedFight})
+	if r := c.waitFor(16603); r.Int("finish") != 1 || r.Arr("aim_list")[1].Arr("aim_args")[1].Int("aim_args_val") != 1 {
+		t.Fatalf("reward period updated progress: %v", r)
+	}
+	c.send(16604, proto.Message{"bid": actSpeedFight, "aim": 1})
+	if r := c.waitFor(16604); r.Int("code") != 1 {
+		t.Fatalf("reward period denied a completed aim: %v", r)
+	}
+	if items, err := e.st.RoleItems(role.RID); err != nil || items[26902] != 5 {
+		t.Fatalf("quick reward: %v, %v", items, err)
+	}
+}
+
+func TestActivitySummonsCountOnlyTheOriginalPools(t *testing.T) {
+	e := newEnv(t, time.Minute)
+	c, role := e.enter("summon-activities", "招募人")
+	for _, row := range []struct {
+		bid, camp, goal int64
+		title, event    string
+	}{
+		{actAdvancedDraw, 18736, 50, "召唤豪礼", evtAdvancedDraw},
+		{actSeerDraw, 18738, 10, "伟大豪礼", evtSeerDraw},
+	} {
+		spec, err := json.Marshal(ActivitySpec{Title: row.title, CliType: 15, PanelType: 16, Aims: []ActivityAim{
+			{ID: row.goal, Str: row.title, Event: row.event, Target: row.goal, Rewards: [][2]int64{{14001, 1}}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.addActivity(t, store.Activity{SrvID: role.SrvID, BID: row.bid, CampID: row.camp, Status: 1, Spec: string(spec)})
+	}
+	read := func(bid, progress, status int64) {
+		c.send(16603, proto.Message{"bid": bid})
+		info := c.waitFor(16603)
+		if info.Int("bid") != bid || info.Int("finish") != progress || info.Arr("aim_list")[0].Int("status") != status ||
+			len(info.Arr("aim_list")[0].Arr("aim_args")) != 0 {
+			t.Fatalf("activity detail: %v", info)
+		}
+	}
+	claim := func(bid, aim int64) {
+		c.send(16604, proto.Message{"bid": bid, "aim": aim})
+		if reply := c.waitFor(16604); reply.Int("code") != 1 {
+			t.Fatalf("activity claim: %v", reply)
+		}
+		c.waitFor(16603)
+		c.waitFor(16606)
+	}
+	c.send(23201, proto.Message{"group_id": 100, "recruit_type": summonFree, "times": 1})
+	c.waitFor(23201)
+	read(actAdvancedDraw, 0, aimOpen)
+	read(actSeerDraw, 0, aimOpen)
+
+	if err := e.st.Exchange(role.RID, nil, nil, nil, map[int64]int64{10403: 50, 14001: 10}); err != nil {
+		t.Fatal(err)
+	}
+	for draw := 0; draw < 5; draw++ {
+		c.send(23201, proto.Message{"group_id": 300, "recruit_type": summonItem, "times": 10})
+		c.waitFor(23201)
+	}
+	read(actAdvancedDraw, 50, aimReady)
+	read(actSeerDraw, 0, aimOpen)
+	claim(actAdvancedDraw, 50)
+	c.send(23201, proto.Message{"group_id": 300, "recruit_type": summonFree, "times": 1})
+	c.waitFor(23201)
+	read(actAdvancedDraw, 51, aimClaimed)
+
+	for draw := 0; draw < 10; draw++ {
+		c.send(23213, proto.Message{"group_id": 1000})
+		c.waitFor(23213)
+	}
+	read(actSeerDraw, 10, aimReady)
+	read(actAdvancedDraw, 51, aimClaimed)
+	claim(actSeerDraw, 10)
+	if items, err := e.st.RoleItems(role.RID); err != nil || items[10403] != 0 || items[14001] != 2 {
+		t.Fatalf("summon costs and rewards: %v, %v", items, err)
+	}
+}
+
+func TestActivityPlanesGuardVictoryCreditsMedalsAndProgress(t *testing.T) {
+	e, c, role := pfEnv(t)
+	spec, err := json.Marshal(ActivitySpec{Title: "位面谜踪", CliType: 13, PanelType: 16, Aims: []ActivityAim{
+		{ID: 1, Str: "守卫战斗胜利1次", Event: evtPlanesGuard, Target: 1, Rewards: [][2]int64{{25900, 5}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.addActivity(t, store.Activity{SrvID: role.SrvID, BID: actPlanesGuards, CampID: 49848, Status: 1, Spec: string(spec)})
+	board := e.pfState(t, role)
+	hero, err := e.st.PartnerByID(role.RID, board.Heroes[0].PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpgradePartner(role.RID, hero.PartnerID, hero.Lev, hero.BreakLev, 180, hero.BreakLev, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	guard := board.tile(2, 2)
+	guard.Evt, guard.Power = pfEvtID(1, 1, 2, 1), 1
+	if err := e.st.SaveState(role.RID, pfModule, board); err != nil {
+		t.Fatal(err)
+	}
+	request := proto.Message{"line": 2, "index": 2, "action": 1, "ext_list": []proto.Message{
+		{"type": pfExtFormation, "val1": 1}, {"type": pfExtOwnHero, "val1": 1, "val2": hero.PartnerID},
+	}}
+	c.send(28600, request)
+	if got := c.waitFor(28600); got.Int("code") != 1 {
+		t.Fatalf("guard fight: %v", got)
+	}
+	c.waitFor(20027)
+	c.send(20062, nil)
+	c.waitFor(20062)
+	if result := c.waitFor(28608); result.Int("result") != 1 || result.Arr("award_list")[0].Int("bid") != pfMedal ||
+		result.Arr("award_list")[0].Int("num") != 110 {
+		t.Fatalf("guard win and medal bonus: %v", result)
+	}
+	c.send(16603, proto.Message{"bid": actPlanesGuards})
+	if info := c.waitFor(16603); info.Int("finish") != 1 || info.Arr("aim_list")[0].Int("status") != aimReady {
+		t.Fatalf("guard progress: %v", info)
+	}
+	c.send(16604, proto.Message{"bid": actPlanesGuards, "aim": 1})
+	if got := c.waitFor(16604); got.Int("code") != 1 {
+		t.Fatalf("guard reward: %v", got)
+	}
+	if assets, err := e.st.RoleAssets(role.RID); err != nil || assets[pfMedal] != 110 {
+		t.Fatalf("medal ledger: %v, %v", assets, err)
+	}
+}
+
+func TestActivityStarAwardsRequireEachExactAscension(t *testing.T) {
+	e := newEnv(t, time.Minute)
+	role, connect := newGrowthRole(e, store.PlatformH5)
+	c := connect()
+	spec, err := json.Marshal(ActivitySpec{Title: "升星有礼", CliType: 15, PanelType: 16, Aims: []ActivityAim{
+		{ID: 1, Str: "合成一个英雄到9星", Event: "evt_holiday_star_9", Target: 1, Rewards: [][2]int64{{40112, 1}}},
+		{ID: 2, Str: "合成一个英雄到10星", Event: "evt_holiday_star_10", Target: 1, Rewards: [][2]int64{{10454, 1}}},
+		{ID: 3, Str: "合成一个英雄到13星", Event: "evt_holiday_star_13", Target: 1, Rewards: [][2]int64{{40115, 1}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.addActivity(t, store.Activity{SrvID: role.SrvID, BID: actStarUp, CampID: 18779, Status: 1, Spec: string(spec)})
+	const bid = 30501
+	seeds := []store.PartnerSeed{{BID: bid, Star: 8}, {BID: bid, Star: 12}}
+	for n := 0; n < 7; n++ {
+		seeds = append(seeds, store.PartnerSeed{BID: bid, Star: 5})
+	}
+	if granted, err := e.st.GrantStarterPartners(role.RID, seeds); err != nil || !granted {
+		t.Fatalf("star roster: %v, %v", granted, err)
+	}
+	heroes, err := e.st.PartnersOf(role.RID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.Exchange(role.RID, nil, nil, nil, map[int64]int64{10001: 34000, 10090: 15, 90503: 2, 90603: 3, 90900: 1, 91000: 1}); err != nil {
+		t.Fatal(err)
+	}
+	soul := func(id, count int64) proto.Message { return proto.Message{"item_id": id, "num": count} }
+	claim := func(aim int64) {
+		c.send(16604, proto.Message{"bid": actStarUp, "aim": aim})
+		if got := c.waitFor(16604); got.Int("code") != 1 {
+			t.Fatalf("star reward %d: %v", aim, got)
+		}
+		c.waitFor(16603)
+		c.waitFor(16606)
+	}
+	for _, upgrade := range []struct {
+		aim      int64
+		target   store.Partner
+		material []store.Partner
+		souls    []proto.Message
+	}{
+		{3, heroes[1], heroes[2:6], []proto.Message{soul(90603, 1), soul(91000, 1)}},
+		{1, heroes[0], heroes[6:7], []proto.Message{soul(90503, 2), soul(90603, 1)}},
+		{2, heroes[0], heroes[7:9], []proto.Message{soul(90603, 1), soul(90900, 1)}},
+	} {
+		matter := []proto.Message{}
+		for _, partner := range upgrade.material {
+			matter = append(matter, proto.Message{"partner_id": partner.PartnerID})
+		}
+		c.send(11005, proto.Message{"partner_id": upgrade.target.PartnerID, "expend1": matter, "item_expend": upgrade.souls})
+		if result := c.waitFor(11005); result.Int("result") != 1 {
+			t.Fatalf("ascension for aim %d: %v", upgrade.aim, result)
+		}
+		c.send(16603, proto.Message{"bid": actStarUp})
+		if got := c.waitFor(16603).Arr("aim_list")[upgrade.aim-1]; got.Int("status") != aimReady || got.Arr("aim_args")[1].Int("aim_args_key") != 6 {
+			t.Fatalf("star milestone %d: %v", upgrade.aim, got)
+		}
+		if upgrade.aim == 3 {
+			c.send(16604, proto.Message{"bid": actStarUp, "aim": 1})
+			if got := c.waitFor(16604); got.Int("code") != 0 {
+				t.Fatalf("13-star upgrade satisfied an unrelated threshold: %v", got)
+			}
+		}
+		claim(upgrade.aim)
+	}
+	if bag, err := e.st.RoleItems(role.RID); err != nil || bag[40112] != 1 || bag[10454] != 1 || bag[40115] != 1 {
+		t.Fatalf("star rewards: %v, %v", bag, err)
+	}
+}
+
+func TestActivityRankShowsLiveCountsAndEmptyRewardTiers(t *testing.T) {
+	e := newEnv(t, time.Minute)
+	e.setNow(actNow)
+	c, first := e.enter("rank-activities-a", "先到的人")
+	_, second := e.enter("rank-activities-b", "后到的人")
+	for _, board := range []struct {
+		bid, kind int64
+		event     string
+	}{
+		{actSpeedFight, rankSpeed, questFastCombat},
+		{actVoyage, rankVoyage, activityVoyage},
+		{actPlanesGuards, rankPFGuards, evtPlanesGuard},
+	} {
+		spec, err := json.Marshal(ActivitySpec{Title: "排行榜", PanelType: 16, CliType: 13, Aims: []ActivityAim{
+			{ID: 1, Str: "完成一场", Event: board.event, Target: 1, Rewards: [][2]int64{{37001, 1}}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.addActivity(t, store.Activity{BID: board.bid, CampID: board.bid, Status: 1, Spec: string(spec)})
+		record := func(role *store.Role, when time.Time, n int64) {
+			t.Helper()
+			if _, err := recordActivityEvent(e.st, role, when, board.event, n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func(leader *store.Role, own, points int64) {
+			t.Helper()
+			c.send(12900, proto.Message{"type": board.kind, "start": 1, "num": 10})
+			got := c.waitFor(12900)
+			if rows := got.Arr("rank_list"); got.Int("type") != board.kind || len(rows) != 2 ||
+				rows[0].Int("rid") != leader.RID || rows[0].Int("val1") != points || got.Int("my_idx") != own || got.Int("my_val1") != 3 {
+				t.Fatalf("rank %d: %v", board.kind, got)
+			}
+		}
+		record(first, actNow.Add(-time.Minute), 3)
+		record(second, actNow.Add(-time.Second), 3)
+		read(first, 1, 3)
+		record(second, actNow, 1)
+		read(second, 2, 4)
+		c.send(16650, proto.Message{"bid": board.bid})
+		if got := c.waitFor(16650); got.Int("rank") != 2 || len(got.Arr("rank_award")) != 0 {
+			t.Fatalf("original preview protocol with local place: %v", got)
+		}
+	}
+}

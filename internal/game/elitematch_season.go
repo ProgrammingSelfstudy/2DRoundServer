@@ -70,7 +70,12 @@ func (e *eliteSvc) settleHalf(srv string, k int64) error {
 	if k%2 != 0 {
 		return nil
 	}
-	for _, x := range rows {
+	for i, x := range rows {
+		place := int64(i + 1)
+		if x.er.BestFinalRank == 0 || place < x.er.BestFinalRank {
+			x.er.BestFinalRank = place
+		}
+		x.er.BestFinalLevel = max(x.er.BestFinalLevel, x.er.Lev)
 		next := eliteCfg.Reset[itoa64(x.er.Lev)]
 		if next == 0 {
 			next = 1

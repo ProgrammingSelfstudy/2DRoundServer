@@ -151,6 +151,49 @@ func TestElitematchClosedBuyRewardAndForms(t *testing.T) {
 	}
 }
 
+func TestElitematchUsesSavedRegularTeam(t *testing.T) {
+	e := newEnv(t, time.Minute)
+	e.setNow(time.Date(2026, 10, 21, 12, 0, 0, 0, dayZone))
+	c, role := e.enter("eliteform", "段位布阵")
+	if err := e.st.SetRoleLevel(role.RID, int(eliteMinLev)); err != nil {
+		t.Fatal(err)
+	}
+	heroes, err := e.st.Summon(role.RID, store.SummonResult{Seeds: []store.PartnerSeed{
+		{BID: 10501, Star: 5}, {BID: 10502, Star: 5},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chosen := heroes[1]
+	c.send(24921, proto.Message{"type": 1, "formations": []proto.Message{{
+		"order": 1, "formation_type": 2, "hallows_id": 0,
+		"pos_info": []proto.Message{{"pos": 2, "id": chosen.PartnerID}},
+	}}})
+	if reply := c.waitFor(24921); reply.Int("code") != 1 {
+		t.Fatalf("save the regular-match team: %v", reply)
+	}
+	c.send(24902, proto.Message{"type": 1})
+	reply := c.waitFor(24901)
+	if reply.Int("is_match") != 1 {
+		t.Fatalf("match: %v", reply)
+	}
+	foe := reply.Arr("rand_list")[0].Arr("defense")[0].Arr("defense_info")[0]
+	if team := foe.Arr("partner_infos"); len(team) != 1 || team[0].Int("bid") != chosen.BID || foe.Int("formation_type") != 2 {
+		t.Fatalf("the local robot should mirror the saved team: %v", foe)
+	}
+	c.send(24903, proto.Message{})
+	if reply := c.waitFor(24903); reply.Int("code") != 1 {
+		t.Fatalf("fight: %v", reply)
+	}
+	intro := c.waitFor(20027)
+	mine := sideHeroes(intro, 1)
+	if len(mine) != 1 || mine[0].BID != chosen.BID || intro.Arr("formation")[0].Int("formation_type") != 2 {
+		t.Fatalf("battle did not use the saved team: %v", intro)
+	}
+	c.send(20062, proto.Message{})
+	c.waitFor(24906)
+}
+
 func TestEliteSeasons(t *testing.T) {
 	// the original server (capture 2026-10-26) opened at 07:21:04 UTC; period 12 started 11 seasons after, on 2026-10-08
 	open := int64(1791444064 - 11*21*86400)

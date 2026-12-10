@@ -237,6 +237,13 @@ func settleDrama(s *gateway.Session, st *store.Store) error {
 	if err := sendAssets(s, st, role.RID); err != nil {
 		return err
 	}
-	return sendBackpack(s, st)
-
+	if err := sendBackpack(s, st); err != nil {
+		return err
+	}
+	state, err := st.Onboarding(role.RID)
+	if err != nil {
+		return err
+	}
+	_, err = advanceOriginalVictory(s, st, state, clearedMax(next))
+	return err
 }

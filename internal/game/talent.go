@@ -53,14 +53,27 @@ func gains(list [][2]int64) []sellGain {
 // talentBase is the first level of a talent skill, which is what the learn table and the
 // "one skill of a kind" rule are keyed by.
 func talentBase(id int64) int64 {
-	for i := 0; i < 16; i++ {
-		prev, ok := talent.Prev[id]
+	unlock := talentUnlock(id)
+	if unlock.Family == 0 {
+		return id
+	}
+	return unlock.Family
+}
+
+func talentUnlock(id int64) store.TalentUnlock {
+	unlock := store.TalentUnlock{Family: id, Tier: 1}
+	for unlock.Tier < 16 {
+		prev, ok := talent.Prev[unlock.Family]
 		if !ok {
 			break
 		}
-		id = prev
+		unlock.Family = prev
+		unlock.Tier++
 	}
-	return id
+	if _, ok := talent.Learn[unlock.Family]; !ok {
+		return store.TalentUnlock{}
+	}
+	return unlock
 }
 
 func talentMessages(ts []store.Talent) []proto.Message {
@@ -125,7 +138,11 @@ func RegisterTalent(r *gateway.Router, st *store.Store) {
 			sa, si, ga, gi := map[int64]int64{}, map[int64]int64{}, map[int64]int64{}, map[int64]int64{}
 			splitGains(spend, 1, sa, si)
 			splitGains(gain, 1, ga, gi)
-			if err := st.ChangeTalent(role.RID, id, pos, from, to, sa, si, ga, gi); err != nil {
+			observed := to
+			if observed == 0 {
+				observed = from
+			}
+			if err := st.ChangeTalent(role.RID, id, pos, from, to, sa, si, ga, gi, talentUnlock(observed)); err != nil {
 				if errors.Is(err, store.ErrConflict) {
 					return reply(0, "材料不足", p.Talents)
 				}

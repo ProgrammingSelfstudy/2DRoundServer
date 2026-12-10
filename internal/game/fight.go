@@ -125,6 +125,7 @@ type activeBuff struct {
 	spriteMods      map[string]int64
 	id, bid         int64 // id is unique in the fight (the client tells buffs apart by it)
 	kind            string
+	trialDamage     uint8
 	pct             int64
 	remain          int   // rounds left; a shield does not count down
 	firstSpeedRound int   // the first turn order that uses this speed modifier
@@ -203,6 +204,7 @@ type fightUnit struct {
 	marineAura, sex, baseSpeed, level, def              int64
 	training                                            speedBonus
 	awakened                                            bool
+	balance                                             bool
 	ours                                                bool
 	lastCast                                            map[int64]int // skill -> round of its last cast
 	buffs                                               []*activeBuff
@@ -220,7 +222,11 @@ func (u *fightUnit) effectiveHealing(amount int64) int64 {
 	if u.hasBid(21890) {
 		return 0
 	}
-	return max(0, amount) * max(0, 1000+u.healReceived) / 1000
+	healing := max(0, amount) * max(0, 1000+u.healReceived) / 1000
+	if u.balance {
+		healing = healing * 70 / 100
+	}
+	return healing
 }
 
 func (u *fightUnit) gainHP(source *fightUnit, amount int64) int64 {
@@ -235,6 +241,7 @@ func (u *fightUnit) gainHP(source *fightUnit, amount int64) int64 {
 // fightRound is what the client is sent for one round.
 type fightRound struct {
 	spriteBefore, spriteAfter []proto.Message
+	trial                     *[2]store.TrialBattleSide
 	skillOpening              *skillOpening   // first round of a battle with a published skill
 	alive                     []int64         // positions alive at the start (20002)
 	start                     []proto.Message // what happens at the start: status ticks and their damage (20002)
@@ -480,6 +487,7 @@ type fightSim struct {
 	// realDamage turns off the campaign's floor on the heroes' damage (a boss fight counts the damage)
 	duel            bool
 	realDamage      bool
+	trial           [2]store.TrialBattleSide
 	trainingPreview bool // include overkill in the JSON preview alongside the battle's actual HP change
 	previewBonuses  []previewDamageCondition
 	preview         *trainingBattle
@@ -741,11 +749,12 @@ func (f *fightSim) addBuff(caster, t *fightUnit, r buffRule) proto.Message {
 	if replace != nil && (!r.Stack || native.Cap > 0 && count >= native.Cap) {
 		replace.bid, replace.kind, replace.pct, replace.remain, replace.caster = r.Bid, r.Kind, r.Pct, rounds, caster
 		replace.keep, replace.negative, replace.speedFlat = r.Keep, r.Negative, flat
+		replace.base, replace.trialDamage = r.Base, trialDamageType(r)
 		replace.casterAtk, replace.casterMaxHP, replace.firstSpeedRound = atkOf(caster), caster.maxHP, firstSpeedRound
 		return buffEntry(1, replace, t.pos, end)
 	}
 	f.nextBuff++
-	b := &activeBuff{id: f.nextBuff, bid: r.Bid, kind: r.Kind, pct: r.Pct, remain: rounds, caster: caster, casterAtk: atkOf(caster),
+	b := &activeBuff{id: f.nextBuff, bid: r.Bid, kind: r.Kind, pct: r.Pct, remain: rounds, caster: caster, casterAtk: atkOf(caster), trialDamage: trialDamageType(r),
 		casterMaxHP: caster.maxHP, speedFlat: flat, base: r.Base, negative: r.Negative, keep: r.Keep, firstSpeedRound: firstSpeedRound}
 	t.buffs = append(t.buffs, b)
 	return buffEntry(1, b, t.pos, end)
@@ -895,8 +904,11 @@ func (f *fightSim) startOfRound() []proto.Message {
 					if b.base == "target_maxhp" {
 						amount = min(u.maxHP*b.pct/100, 10*b.casterAtk)
 					}
-					damage := min(max(1, amount), u.hp-minHP)
+					damage := max(0, min(max(1, amount), u.hp-minHP))
 					u.loseHP(b.caster, damage)
+					if b.caster != nil && b.caster.ours != u.ours {
+						f.recordTrialDamage(b.caster.ours, b.trialDamage, damage)
+					}
 				}
 			}
 			if u.hp > 0 {
@@ -1451,6 +1463,9 @@ func simulateFight(team, monsters []fightUnit, rng *rand.Rand, maxRounds int, re
 	var rounds []fightRound
 	for len(rounds) < maxRounds && len(f.alive(false)) > 0 && len(f.alive(true)) > 0 {
 		f.round = len(rounds) + 1
+		if f.duel && f.round == balanceRound {
+			f.activateBalance()
+		}
 		f.orderLocked = false
 		var r fightRound
 		if f.round == 1 {
@@ -1544,6 +1559,9 @@ func simulateFight(team, monsters []fightUnit, rng *rand.Rand, maxRounds int, re
 			r.plays = appendBookPlays(r.plays, f.bookPlays(f.book.runtime.EndRound()))
 		}
 		rounds = append(rounds, r)
+	}
+	if len(rounds) > 0 && f.trial != [2]store.TrialBattleSide{} {
+		rounds[len(rounds)-1].trial = &f.trial
 	}
 	return rounds, len(f.alive(false)) == 0 && len(f.alive(true)) > 0, f
 }
@@ -1866,6 +1884,9 @@ func (f *FightService) skip(s *gateway.Session, settle func(won bool) error) err
 	if st == nil {
 		return s.Send(20062, proto.Message{"code": 0, "msg": "当前没有可以跳过的战斗"})
 	}
+	if err := f.recordTrialResult(role.RID, st.rounds); err != nil {
+		return err
+	}
 	if err := s.Send(20062, proto.Message{"code": 1, "msg": ""}); err != nil {
 		return err
 	}
@@ -1913,6 +1934,9 @@ func (f *FightService) advance(s *gateway.Session, cmd uint16, settle func(won b
 		st.played = true
 		delete(f.active, role.RID)
 		f.mu.Unlock()
+		if err := f.recordTrialResult(role.RID, st.rounds); err != nil {
+			return err
+		}
 		if st.settle != nil {
 			return st.settle(s, st.won)
 		}

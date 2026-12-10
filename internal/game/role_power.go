@@ -26,7 +26,8 @@ func rosterPowerOf(st *store.Store, rid int64, h5 bool) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return rolePower(playablePartners(heroes, h5)), nil
+	heroes, err = rolePlayablePartners(st, rid, heroes, h5)
+	return rolePower(heroes), err
 }
 
 func sendRolePowerValue(s *gateway.Session, st *store.Store, rid, previous, power int64) error {

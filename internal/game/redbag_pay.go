@@ -51,7 +51,7 @@ func init() {
 			if err != nil {
 				return nil, nil, err
 			}
-			book, err := loadRedbagBook(st, role.SrvID, now)
+			book, err := storedRedbagBook(st, role.SrvID)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -61,7 +61,7 @@ func init() {
 			}
 			book.Next++
 			book.Bags = append(book.Bags, &redbag{ID: book.Next, GID: m.GID, Kind: kind.ID, RID: role.RID, Name: role.Name, Face: face, Post: m.Post, Val: kind.Val, Max: kind.Num, Sent: now.Unix()})
-			if err := st.SaveGlobal(role.SrvID, redbagModule, book); err != nil {
+			if err := saveRedbagBook(st, role.SrvID, book, now); err != nil {
 				return nil, nil, err
 			}
 			d.Sent++
@@ -103,7 +103,7 @@ func RedbagOfPayment(st *store.Store, role *store.Role, productID int64, now tim
 	if _, ok := redbagProducts[productID]; !ok {
 		return 0
 	}
-	book, err := loadRedbagBook(st, role.SrvID, now)
+	book, err := storedRedbagBook(st, role.SrvID)
 	if err != nil {
 		return 0
 	}

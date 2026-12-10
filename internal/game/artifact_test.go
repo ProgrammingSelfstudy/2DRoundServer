@@ -64,6 +64,7 @@ func TestArtifact(t *testing.T) {
 	// wear it: the hero's list shows it, the bag loses one
 	c.send(11030, proto.Message{"partner_id": hero, "pos_id": 1, "artifact_id": p.Int("id"), "type": 1})
 	hv := c.until(11031) // the original answers last (capture original-2026-10-27)
+	stats := c.until(11012)
 	if r := c.until(11030); r.Int("result") != 1 || r.Str("msg") != "" {
 		t.Fatalf("wear: %v", r)
 	}
@@ -73,11 +74,16 @@ func TestArtifact(t *testing.T) {
 	if bag = artBag(t, c); len(bag) != 52 {
 		t.Fatalf("bag after wearing: %d", len(bag))
 	}
-	hs, _ = e.st.PartnersOf(role.RID)
-	_, atk1, _, _ := partnerStats(hs[0])
 	flat := p.Arr("attr")[0] // the wire has thousandths: 43000 is a defense of 43
-	if flat.Int("attr_id") == 101 && atk1 != atk0+flat.Int("attr_val")/1000 {
-		t.Fatalf("attack %d -> %d with %v", atk0, atk1, flat)
+	skill := p.Arr("extra")[1].Int("extra_v")
+	skillAttrs := wornRules[skill].Attrs
+	wantAtk := atk0 + skillAttrs["atk"]
+	if flat.Int("attr_id") == 101 {
+		wantAtk += flat.Int("attr_val") / 1000
+	}
+	wantAtk += wantAtk * skillAttrs["atk_per"] / 1000
+	if stats.Int("partner_id") != hero || stats.Int("atk") != wantAtk {
+		t.Fatalf("hero %d attack %d -> %d, want %d with %v and skill %d", hero, atk0, stats.Int("atk"), wantAtk, flat, skill)
 	}
 	// the same piece cannot be worn twice; a second one takes the position and the first goes back
 	c.send(11030, proto.Message{"partner_id": hero, "pos_id": 1, "artifact_id": p.Int("id"), "type": 1})

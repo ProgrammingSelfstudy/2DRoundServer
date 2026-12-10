@@ -105,10 +105,10 @@ func TestLimitExerciseFightCarriesHPAndClearCountsHeroes(t *testing.T) {
 
 func TestLimitExerciseHeroLimitAndBox(t *testing.T) {
 	e, c, role, hero := leEnv(t)
-	st := e.leState(t, role)
 	c.send(25410, proto.Message{})
 	c.waitFor(25410)
-	st = e.leState(t, role)
+	c.settle() // wait for the handler to save the initialized week before changing the fixture
+	st := e.leState(t, role)
 	st.Used = map[int64]int64{hero: leCfg.num("partner_num")}
 	if err := e.st.SaveState(role.RID, leModule, st); err != nil {
 		t.Fatal(err)
@@ -121,6 +121,7 @@ func TestLimitExerciseHeroLimitAndBox(t *testing.T) {
 	if r := c.waitFor(25412); r.Int("code") != 0 {
 		t.Fatalf("box before the clear: %v", r)
 	}
+	c.settle()
 	st.Order, st.Used = leLevels+1, nil
 	if err := e.st.SaveState(role.RID, leModule, st); err != nil {
 		t.Fatal(err)

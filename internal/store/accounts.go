@@ -5,30 +5,32 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"strings"
 )
 
 type Account struct {
-	ID           int64  `json:"id"`
-	Platform     string `json:"platform"`
-	Account      string `json:"account"`
-	PasswordHash string `json:"-"`
-	OpenID       string `json:"open_id"`
-	UnionID      string `json:"union_id"`
-	Status       int    `json:"status"`
-	BanReason    string `json:"ban_reason"`
-	CreatedAt    int64  `json:"created_at"`
-	LastLoginAt  int64  `json:"last_login_at"`
+	SessionRevision int64  `json:"-"`
+	ID              int64  `json:"id"`
+	Platform        string `json:"platform"`
+	Account         string `json:"account"`
+	PasswordHash    string `json:"-"`
+	OpenID          string `json:"open_id"`
+	UnionID         string `json:"union_id"`
+	Status          int    `json:"status"`
+	BanReason       string `json:"ban_reason"`
+	CreatedAt       int64  `json:"created_at"`
+	LastLoginAt     int64  `json:"last_login_at"`
 }
 
 // PlatformH5 is the platform of the accounts the H5 client registers (it sends client=h5 to the login service). They live apart from the
 // original client's accounts (platform "symlf"), so a rule meant for H5 players only can tell them by it.
 const PlatformH5 = "symlf_h5"
 
-const accountCols = `id,platform,account,password_hash,open_id,union_id,status,ban_reason,created_at,last_login_at`
+const accountCols = `id,platform,account,password_hash,open_id,union_id,status,ban_reason,created_at,last_login_at,session_revision`
 
 func scanAccount(sc interface{ Scan(...any) error }) (*Account, error) {
 	a := &Account{}
-	err := sc.Scan(&a.ID, &a.Platform, &a.Account, &a.PasswordHash, &a.OpenID, &a.UnionID, &a.Status, &a.BanReason, &a.CreatedAt, &a.LastLoginAt)
+	err := sc.Scan(&a.ID, &a.Platform, &a.Account, &a.PasswordHash, &a.OpenID, &a.UnionID, &a.Status, &a.BanReason, &a.CreatedAt, &a.LastLoginAt, &a.SessionRevision)
 	return a, wrapNoRows(err)
 }
 
@@ -92,17 +94,30 @@ func (s *Store) ListAccounts(q string, limit, offset int) ([]Account, int, error
 }
 
 func (s *Store) SetAccountStatus(id int64, status int, reason string) error {
-	r, err := s.db.Exec(`UPDATE accounts SET status=?, ban_reason=? WHERE id=?`, status, reason, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := r.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	if status == 0 { // a banned account loses its outstanding tokens
-		_, err = s.db.Exec(`DELETE FROM login_tokens WHERE account_id=?`, id)
-	}
+	_, err := s.setAccountStatus(id, status, reason)
 	return err
+}
+
+// BanAccount returns the committed revision so delayed kick requests only target older sessions.
+func (s *Store) BanAccount(id int64, reason string) (int64, error) {
+	return s.setAccountStatus(id, 0, reason)
+}
+
+func (s *Store) setAccountStatus(id int64, status int, reason string) (int64, error) {
+	var revision int64
+	err := s.withTransaction(func(_ *Store, tx *sql.Tx) error {
+		err := tx.QueryRow(`UPDATE accounts SET status=?,ban_reason=?,
+      session_revision=session_revision+CASE WHEN ?=0 THEN 1 ELSE 0 END
+      WHERE id=? RETURNING session_revision`, status, reason, status, id).Scan(&revision)
+		if err != nil {
+			return wrapNoRows(err)
+		}
+		if status == 0 {
+			_, err = tx.Exec(`DELETE FROM login_tokens WHERE account_id=?`, id)
+		}
+		return err
+	})
+	return revision, err
 }
 
 func (s *Store) TouchAccountLogin(id int64) error {
@@ -129,37 +144,32 @@ func (s *Store) issueToken(accountID int64, ttlSeconds int64, passwordless bool)
 	tok := hex.EncodeToString(b[:])
 	now := s.unix()
 
+	query := `INSERT INTO login_tokens(token,account_id,expires_at) SELECT ?,id,? FROM accounts WHERE id=? AND status=1`
 	if passwordless {
-		r, err := s.db.Exec(`INSERT INTO login_tokens(token,account_id,expires_at)
-			SELECT ?,id,? FROM accounts WHERE id=? AND status=1 AND password_hash=''`, tok, now+ttlSeconds, accountID)
-		if err != nil {
-			return "", err
-		}
-		n, err := r.RowsAffected()
-		if err != nil {
-			return "", err
-		}
-		if n == 0 {
-			return "", ErrNotFound
-		}
-		return tok, nil
+		query += ` AND password_hash=''`
 	}
-	_, err := s.db.Exec(`INSERT INTO login_tokens(token,account_id,expires_at) VALUES(?,?,?)`, tok, accountID, now+ttlSeconds)
-	return tok, err
+	r, err := s.db.Exec(query, tok, now+ttlSeconds, accountID)
+	if err != nil {
+		return "", err
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if n == 0 {
+		return "", ErrNotFound
+	}
+	return tok, nil
 }
 
 // AccountByToken returns the account for a valid, unexpired token.
 func (s *Store) AccountByToken(token string) (*Account, error) {
-	var id int64
-	var exp int64
-	err := s.db.QueryRow(`SELECT account_id, expires_at FROM login_tokens WHERE token=?`, token).Scan(&id, &exp)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && exp < s.unix()) {
-		return nil, ErrNotFound
-	}
+	// Resolve both the token and its account revision in the same snapshot.
+	a, err := scanAccount(s.db.QueryRow(`SELECT `+accountCols+` FROM accounts WHERE id=(SELECT account_id FROM login_tokens WHERE token=? AND expires_at>=?)`, token, s.unix()))
 	if err != nil {
 		return nil, err
 	}
-	return s.AccountByID(id)
+	return a, nil
 }
 
 func (s *Store) SetAccountPassword(id int64, hash string) error {
@@ -199,4 +209,37 @@ func (s *Store) ClaimAccountPassword(id int64, hash string) (*Account, error) {
 func (s *Store) PruneLoginTokens() error {
 	_, err := s.db.Exec(`DELETE FROM login_tokens WHERE expires_at < ?`, s.unix())
 	return err
+}
+
+// SessionCurrent guards role selection and account reauthentication. Established
+// sessions keep their normal lifetime even when the original login token expires.
+func (s *Store) SessionCurrent(a *Account) (bool, error) {
+	var current bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM accounts WHERE id=? AND session_revision=? AND status=1)`, a.ID, a.SessionRevision).Scan(&current)
+	return current, err
+}
+
+// ActiveAccountRevisions returns only active accounts in a gateway's batch.
+func (s *Store) ActiveAccountRevisions(ids []int64) (map[int64]int64, error) {
+	current := make(map[int64]int64, len(ids))
+	if len(ids) == 0 {
+		return current, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.db.Query(`SELECT id,session_revision FROM accounts WHERE status=1 AND id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+")", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, rev int64
+		if err := rows.Scan(&id, &rev); err != nil {
+			return nil, err
+		}
+		current[id] = rev
+	}
+	return current, rows.Err()
 }

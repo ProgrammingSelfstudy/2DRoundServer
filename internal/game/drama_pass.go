@@ -89,7 +89,7 @@ func RegisterDramaPass(r *gateway.Router, st *store.Store) {
 			list = append(list, proto.Message{"rid": e.RID, "sid": e.SrvID, "name": e.Name, "face_id": e.Face, "power": e.Power, "time": e.Time,
 				"repaly_id": e.Replay, "type": t, "face_update_time": 0, "face_file": ""})
 		}
-		return s.Send(13015, proto.Message{"dungeon_replay_log": list})
+		return sendReplayReport(s, st, 13015, proto.Message{"dungeon_replay_log": list}, combatDrama, list, "repaly_id")
 	})
 	r.Handle(13020, func(s *gateway.Session, _ proto.Message) error {
 		role := s.Role()

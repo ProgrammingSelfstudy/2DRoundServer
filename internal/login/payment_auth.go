@@ -94,6 +94,10 @@ func (s *Server) orderOwner(w http.ResponseWriter, r *http.Request, role *store.
 		return false
 	}
 	user, pass := r.PostForm.Get("account"), r.PostForm.Get("password")
+	return s.verifyPaymentOwner(w, r, role, user, pass)
+}
+
+func (s *Server) verifyPaymentOwner(w http.ResponseWriter, r *http.Request, role *store.Role, user, pass string) bool {
 	acc, err := s.Store.AccountByID(role.AccountID)
 	if err != nil || role.Status != 1 || acc.Status != 1 || acc.Account != user || pass == "" || len(pass) > 72 {
 		http.Error(w, "账号验证失败", 403)

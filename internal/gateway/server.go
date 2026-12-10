@@ -16,16 +16,19 @@ import (
 	"time"
 
 	"2droundserver/internal/proto"
+	"2droundserver/internal/store"
 )
 
 type Handler func(s *Session, req proto.Message) error
 
 type Router struct {
-	handlers    map[uint16]Handler
-	enter       []Handler
-	before      []func(*Session) error
-	sendFilters map[uint16]func(*Session, proto.Message) proto.Message
-	strict      bool
+	// AccountStore supplies shared account revocations for authenticated connections.
+	AccountStore *store.Store
+	handlers     map[uint16]Handler
+	enter        []Handler
+	before       []func(*Session) error
+	sendFilters  map[uint16]func(*Session, proto.Message) proto.Message
+	strict       bool
 }
 
 func NewRouter() *Router { return &Router{handlers: map[uint16]Handler{}} }
@@ -96,12 +99,13 @@ type Server struct {
 	// OnCommand runs after a handler answered a command without an error (operating data).
 	OnCommand func(s *Session, cmd uint16)
 
-	mu      sync.Mutex
-	perIP   map[string]int
-	closing bool
-	ln      net.Listener
-	conns   map[*Session]struct{}
-	wg      sync.WaitGroup
+	mu        sync.Mutex
+	perIP     map[string]int
+	watchStop chan struct{}
+	closing   bool
+	ln        net.Listener
+	conns     map[*Session]struct{}
+	wg        sync.WaitGroup
 }
 
 func (s *Server) init() {
@@ -125,6 +129,11 @@ func (s *Server) init() {
 	}
 	if s.conns == nil {
 		s.conns = map[*Session]struct{}{}
+	}
+	if !s.closing && s.watchStop == nil && s.Router.AccountStore != nil {
+		s.watchStop = make(chan struct{})
+		s.wg.Add(1)
+		go s.watchAccountSessions(s.watchStop, s.Router.AccountStore)
 	}
 }
 
@@ -162,6 +171,10 @@ func (s *Server) Serve(ln net.Listener) error {
 func (s *Server) Close() {
 	s.mu.Lock()
 	s.closing = true
+	if s.watchStop != nil {
+		close(s.watchStop)
+		s.watchStop = nil
+	}
 	if s.ln != nil {
 		s.ln.Close()
 	}
@@ -326,6 +339,11 @@ func Safe(l *log.Logger, what string, fn func()) (panicked bool) {
 }
 
 func (s *Server) dispatch(sess *Session, fr proto.Frame) error {
+	select {
+	case <-sess.done:
+		return ErrClose
+	default:
+	}
 	if s.Verbose {
 		s.Log.Printf("gw %s <- cmd %d (%d bytes)", sess.Remote, fr.Command, len(fr.Payload))
 	}

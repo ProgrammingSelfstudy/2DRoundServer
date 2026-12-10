@@ -30,7 +30,7 @@ func (s *Store) ListAccountsAdmin(q string, limit, offset int) ([]AccountRow, in
 	var out []AccountRow
 	for rows.Next() {
 		var a AccountRow
-		if err := rows.Scan(&a.ID, &a.Platform, &a.Account.Account, &a.PasswordHash, &a.OpenID, &a.UnionID, &a.Status, &a.BanReason, &a.CreatedAt, &a.LastLoginAt, &a.RoleCount); err != nil {
+		if err := rows.Scan(&a.ID, &a.Platform, &a.Account.Account, &a.PasswordHash, &a.OpenID, &a.UnionID, &a.Status, &a.BanReason, &a.CreatedAt, &a.LastLoginAt, &a.SessionRevision, &a.RoleCount); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, a)

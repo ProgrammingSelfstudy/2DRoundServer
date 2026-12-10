@@ -2184,7 +2184,7 @@ func (a *atSvc) report(s *gateway.Session, req proto.Message) error {
 			}
 		}
 	}
-	return s.Send(27256, proto.Message{"id": req.Int("id"), "arena_replay_infos": infos})
+	return sendReplayReport(s, a.st, 27256, proto.Message{"id": req.Int("id"), "arena_replay_infos": infos}, combatTeam, infos, "id")
 }
 
 // Register the persisted state without loading or changing gameplay data.

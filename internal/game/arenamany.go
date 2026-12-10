@@ -850,7 +850,7 @@ func (a *amSvc) report(s *gateway.Session, c *amCtx, req proto.Message) error {
 				"b_sprites": []proto.Message{}, "a_plist": plist(d.AList), "b_plist": plist(d.BList), "a_name": l.A.Name, "b_name": l.B.Name})
 		}
 	}
-	return s.Send(29027, proto.Message{"id": req.Int("id"), "replay_infos": infos})
+	return sendReplayReport(s, a.st, 29027, proto.Message{"id": req.Int("id"), "replay_infos": infos}, combatAMP, infos, "id")
 }
 
 // ---- matching and fighting
@@ -1179,7 +1179,9 @@ func (a *amSvc) fight(s *gateway.Session, c *amCtx, req proto.Message) error {
 	if err := s.Send(29019, proto.Message{"code": 1, "msg": ""}); err != nil {
 		return err
 	}
-	settle := func(s *gateway.Session, _ bool) error { return s.Send(29020, my29020) }
+	settle := func(s *gateway.Session, _ bool) error {
+		return sendReplayReport(s, a.st, 29020, my29020, combatAMP, my29020.Arr("all_hurt_statistics"), "replay_id")
+	}
 	if err := a.st.SaveGlobal(c.role.SrvID, amModule, c.b); err != nil {
 		return err
 	}

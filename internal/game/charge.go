@@ -2,7 +2,9 @@ package game
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -212,6 +214,35 @@ func chargeOrderOffer(st *store.Store, role *store.Role, p ChargeProduct, now ti
 
 // CreateChargeOrder opens an order for a product at the server's catalog price.
 func CreateChargeOrder(st *store.Store, role *store.Role, chargeID int64, now time.Time) (*store.PayOrder, error) {
+	return createChargeOrder(st, role, chargeID, now, "P"+rand.Text())
+}
+
+// CreateChargeCheckout gives only the purchasing browser a proof-upload grant.
+// The database and admin views retain the public digest, never the grant.
+func CreateChargeCheckout(st *store.Store, role *store.Role, chargeID int64, now time.Time) (string, error) {
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return "", err
+	}
+	grant := base64.RawURLEncoding.EncodeToString(secret[:])
+	o, err := createChargeOrder(st, role, chargeID, now, proofOrderNumber(grant))
+	if err != nil {
+		return "", err
+	}
+	return "/pay/order/" + o.OrderNo + "#proof=" + grant, nil
+}
+
+func proofOrderNumber(grant string) string {
+	digest := sha256.Sum256([]byte(grant))
+	return "P" + base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+func ValidChargeProof(o *store.PayOrder, grant string, now time.Time) bool {
+	return len(grant) == 43 && proofOrderNumber(grant) == o.OrderNo &&
+		now.Before(time.Unix(o.CreatedAt, 0).Add(24*time.Hour))
+}
+
+func createChargeOrder(st *store.Store, role *store.Role, chargeID int64, now time.Time, no string) (*store.PayOrder, error) {
 	p, ok := chargeTable[chargeID]
 	if !ok {
 		return nil, ErrNoProduct
@@ -220,11 +251,11 @@ func CreateChargeOrder(st *store.Store, role *store.Role, chargeID int64, now ti
 	if err != nil {
 		return nil, err
 	}
-	return openChargeOrder(st, role, p, offerID, maxOpenOrders)
+	return openChargeOrder(st, role, p, offerID, maxOpenOrders, no)
 }
 
-func openChargeOrder(st *store.Store, role *store.Role, p ChargeProduct, offerID int64, limit int) (*store.PayOrder, error) {
-	o, err := st.CreatePayOrderWithLimit(store.PayOrder{OrderNo: "P" + rand.Text(), RID: role.RID, SrvID: role.SrvID, ChargeID: p.ID, AmountCents: p.Cents(), OfferID: offerID}, limit)
+func openChargeOrder(st *store.Store, role *store.Role, p ChargeProduct, offerID int64, limit int, no string) (*store.PayOrder, error) {
+	o, err := st.CreatePayOrderWithLimit(store.PayOrder{OrderNo: no, RID: role.RID, SrvID: role.SrvID, ChargeID: p.ID, AmountCents: p.Cents(), OfferID: offerID}, limit)
 	if errors.Is(err, store.ErrConflict) {
 		return nil, errNotPayable("there is already an order for this offer")
 	}

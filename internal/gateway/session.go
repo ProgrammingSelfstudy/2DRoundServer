@@ -137,17 +137,21 @@ func (s *Session) writeLoop() {
 	}
 }
 
-// Close closes the connection; the read loop then returns.
-func (s *Session) Close() {
-	if s.markClosed() {
-		s.conn.Close()
+// Close reports whether this call initiated disconnection.
+func (s *Session) Close() bool {
+	if !s.markClosed() {
+		return false
 	}
+	s.conn.Close()
+	return true
 }
 
-func (s *Session) markClosed() bool {
+func (s *Session) markClosed() bool { return s.markClosedIfAccount(nil) }
+
+func (s *Session) markClosedIfAccount(expected *store.Account) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || (expected != nil && s.account != expected) {
 		return false
 	}
 	s.closed = true

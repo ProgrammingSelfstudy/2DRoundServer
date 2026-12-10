@@ -412,7 +412,7 @@ func (v *vedioSvc) like(s *gateway.Session, req proto.Message) error {
 	if err := v.st.SaveState(role.RID, vedioModule, vs); err != nil {
 		return err
 	}
-	if err := v.st.BumpReplay(id, 1, 0, 0); err != nil {
+	if err := v.st.BumpReplay(id, 1, 0); err != nil {
 		return err
 	}
 	return reply(1, "点赞成功")
@@ -445,15 +445,12 @@ func (v *vedioSvc) share(s *gateway.Session, req proto.Message) error {
 	if role == nil {
 		return nil
 	}
-	r, err := v.st.ReplayByID(req.Int("id"), role.RID)
+	ok, err := v.st.ShareReplay(role.RID, req.Int("id"))
 	if err != nil {
 		return err
 	}
-	if r == nil {
+	if !ok {
 		return s.Send(19905, proto.Message{"code": 0, "msg": "录像不存在"})
-	}
-	if err := v.st.BumpReplay(r.ID, 0, 1, 0); err != nil {
-		return err
 	}
 	return s.Send(19905, proto.Message{"code": 1, "msg": "分享成功"})
 }
@@ -464,15 +461,12 @@ func (v *vedioSvc) shareResult(s *gateway.Session, req proto.Message) error {
 	if role == nil {
 		return nil
 	}
-	r, err := v.st.ReplayByID(req.Int("replay_id"), role.RID)
+	ok, err := v.st.ShareReplay(role.RID, req.Int("replay_id"))
 	if err != nil {
 		return err
 	}
-	if r == nil {
+	if !ok {
 		return s.Send(20034, proto.Message{"result": 0, "msg": "录像不存在"})
-	}
-	if err := v.st.BumpReplay(r.ID, 0, 1, 0); err != nil {
-		return err
 	}
 	return s.Send(20034, proto.Message{"result": 1, "msg": "分享成功"})
 }
@@ -580,7 +574,7 @@ func (v *vedioSvc) play(s *gateway.Session, req proto.Message) error {
 			return refuse("录像已损坏")
 		}
 	}
-	if err := v.st.BumpReplay(r.ID, 0, 0, 1); err != nil {
+	if err := v.st.BumpReplay(r.ID, 0, 1); err != nil {
 		return err
 	}
 	return v.fights.beginReplay(s, role, d.Combat, r.CombatMap, intro, rounds, d.Won, report)

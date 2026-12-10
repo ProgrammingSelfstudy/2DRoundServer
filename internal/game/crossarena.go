@@ -873,7 +873,7 @@ func (c *caSvc) report(s *gateway.Session, cx *caCtx, req proto.Message) error {
 				"hurt_statistics": []proto.Message{}})
 		}
 	}
-	return s.Send(25617, proto.Message{"type": req.Int("type"), "id": req.Int("id"), "arena_replay_infos": infos})
+	return sendReplayReport(s, c.st, 25617, proto.Message{"type": req.Int("type"), "id": req.Int("id"), "arena_replay_infos": infos}, caCombat, infos, "id")
 }
 
 func (c *caSvc) reds(s *gateway.Session, cx *caCtx, _ proto.Message) error {

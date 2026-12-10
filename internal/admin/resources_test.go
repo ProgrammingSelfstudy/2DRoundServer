@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -344,5 +345,41 @@ func TestNotices(t *testing.T) {
 	}
 	if r := e.do(operator, "GET", "/api/notices/abc", nil); r.Status != 404 && r.Status != 405 {
 		t.Fatalf("bad id route: %d", r.Status)
+	}
+}
+
+func TestAccountBanAuditCountsConfirmedKicks(t *testing.T) {
+	e := newEnv(t)
+	_, op, _ := e.tokens()
+	e.seedServer("symlf_1")
+	for _, tc := range []struct {
+		name               string
+		online, down       bool
+		confirmed, unknown float64
+	}{
+		{"online", true, false, 1, 0}, {"offline", false, false, 0, 0}, {"unreachable", false, true, 0, 1},
+	} {
+		role := e.seedRole(tc.name, "symlf_1", tc.name)
+		e.gw.mu.Lock()
+		e.gw.kickedAnyone = tc.online
+		e.gw.down = tc.down
+		e.gw.mu.Unlock()
+		response := e.do(op, "POST", fmt.Sprintf("/api/accounts/%d/ban", role.AccountID), map[string]any{"reason": "test"})
+		if response.Status != 200 {
+			t.Fatal(response.Status)
+		}
+		rows, _, err := e.st.ListAudit(1, 0)
+		if err != nil || len(rows) != 1 || rows[0].Action != "account.ban" {
+			t.Fatal(rows, err)
+		}
+		var detail map[string]any
+		if err := json.Unmarshal([]byte(rows[0].DetailJSON), &detail); err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range []map[string]any{detail, response.JSON()} {
+			if record["roles_kick_attempted"] != 1.0 || record["roles_kicked"] != tc.confirmed || record["roles_kick_unconfirmed"] != tc.unknown || record["role_list_complete"] != true {
+				t.Errorf("%s: %+v", tc.name, record)
+			}
+		}
 	}
 }

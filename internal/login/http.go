@@ -32,7 +32,11 @@ const platform = "symlf" // PLATFORM_NAME in the client's config.lua
 func (s *Server) Handler() http.Handler {
 	// A plain HandlerFunc (not ServeMux) so odd client paths are not redirected.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.Log.Printf("http %s %s from %s", r.Method, r.URL.EscapedPath(), r.RemoteAddr)
+		path := r.URL.EscapedPath()
+		if strings.HasPrefix(r.URL.Path, "/pay/") {
+			path = "/pay/[redacted]"
+		}
+		s.Log.Printf("http %s %s from %s", r.Method, path, r.RemoteAddr)
 		// The client's URLs were patched in place at equal length, so they may
 		// carry filler such as "////log" or "?&&&username=": match loosely.
 		p := r.URL.Path

@@ -908,7 +908,7 @@ func (e *eliteSvc) report(s *gateway.Session, req proto.Message) error {
 			"a_power": d.APower, "a_formation_type": d.AForm, "a_order": 1, "a_end_hp": 0, "b_rid": l.RID, "b_srv_id": l.SrvID, "b_power": l.Power,
 			"b_formation_type": d.BForm, "b_order": 1, "b_end_hp": 0, "a_plist": plist(d.AList), "b_plist": plist(d.BList), "hurt_statistics": []proto.Message{}})
 	}
-	return s.Send(24931, proto.Message{"type": req.Int("type"), "id": req.Int("id"), "arena_replay_infos": infos})
+	return sendReplayReport(s, e.st, 24931, proto.Message{"type": req.Int("type"), "id": req.Int("id"), "arena_replay_infos": infos}, combatElite, infos, "id")
 }
 
 func (e *eliteSvc) manifesto(s *gateway.Session, _ proto.Message) error {

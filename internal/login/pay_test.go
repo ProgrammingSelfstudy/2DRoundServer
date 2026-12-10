@@ -2,6 +2,7 @@ package login
 
 import (
 	"bytes"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,9 +10,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"2droundserver/internal/game"
 	"2droundserver/internal/store"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestPayPages(t *testing.T) {
@@ -19,7 +22,11 @@ func TestPayPages(t *testing.T) {
 	if err := s.Store.EnsureServer(s.Cfg.DefaultServer()); err != nil {
 		t.Fatal(err)
 	}
-	acc, err := s.Store.CreateAccount("symlf", "payer", "x", "")
+	hash, err := bcrypt.GenerateFromPassword([]byte("owner-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := s.Store.CreateAccount("symlf", "payer", string(hash), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +56,11 @@ func TestPayPages(t *testing.T) {
 	if code != 200 || !strings.Contains(body, "¥38") || !strings.Contains(body, klb.Name) || !strings.Contains(body, "付款人") || !strings.Contains(body, png) || !strings.Contains(body, "备注订单号") || !strings.Contains(body, "等待付款") {
 		t.Fatalf("order page: %d %s", code, body)
 	}
-	no := strings.TrimPrefix(loc, "/pay/order/")
+	path, grant, ok := strings.Cut(loc, "#proof=")
+	no := strings.TrimPrefix(path, "/pay/order/")
+	if !ok || len(grant) != 43 || strings.Contains(body, grant) {
+		t.Fatal("checkout grant was missing or disclosed on the read-only page")
+	}
 	if _, body := get(t, "GET", ts.URL+"/pay/status/"+no); !strings.Contains(body, `"status":0`) {
 		t.Fatalf("status: %s", body)
 	}
@@ -67,8 +78,16 @@ func TestPayPages(t *testing.T) {
 	}
 	// a payment screenshot: only images, size capped, kept for the operator, and refused once the order is done
 	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	var httpLog bytes.Buffer
+	s.Log.SetOutput(&httpLog)
+	authorization := "PaymentProof " + grant
 	post := func(body []byte) int {
-		resp, err := http.Post(ts.URL+"/pay/proof/"+no, "application/octet-stream", bytes.NewReader(body))
+		req, err := http.NewRequest("POST", ts.URL+"/pay/proof/"+no, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", authorization)
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -85,11 +104,60 @@ func TestPayPages(t *testing.T) {
 	if c := post(pngBytes); c != 200 {
 		t.Fatalf("proof: %d", c)
 	}
+	otherAcc, err := s.Store.CreateAccount("symlf", "another", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherToken, err := s.Store.IssueToken(otherAcc.ID, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unauthorized := range []string{"", "PaymentProof " + no, "Bearer " + otherToken, "Basic " + base64.StdEncoding.EncodeToString([]byte("payer:wrong-password"))} {
+		authorization = unauthorized
+		if c := post(append(append([]byte(nil), pngBytes...), 1)); c != 401 && c != 403 {
+			t.Fatalf("unauthorized replacement: %d", c)
+		}
+	}
 	if mime, data, err := s.Store.PayProof(no); err != nil || mime != "image/png" || !bytes.Equal(data, pngBytes) {
 		t.Fatalf("stored proof: %q %v", mime, err)
 	}
 	if o, _ := s.Store.PayOrderByNo(no); o.ProofAt == 0 {
 		t.Fatal("proof_at not set")
+	}
+	order, _ := s.Store.PayOrderByNo(no)
+	if game.ValidChargeProof(order, grant, time.Unix(order.CreatedAt, 0).Add(24*time.Hour)) {
+		t.Fatal("expired grant accepted")
+	}
+	if strings.Contains(httpLog.String(), no) || strings.Contains(httpLog.String(), grant) {
+		t.Fatal("payment identifier in access log")
+	}
+	// Owners can recover a pending order issued without a grant.
+	originalNo := no
+	legacy, err := s.Store.CreatePayOrder(store.PayOrder{OrderNo: "old-order", RID: role.RID, SrvID: role.SrvID, ChargeID: 30001, AmountCents: 3800})
+	if err != nil {
+		t.Fatal(err)
+	}
+	no = legacy.OrderNo
+	authorization = "PaymentProof " + grant
+	if c := post(pngBytes); c != 403 {
+		t.Fatalf("different order grant accepted: %d", c)
+	}
+	for _, owner := range []string{"Bearer " + tok, "Basic " + base64.StdEncoding.EncodeToString([]byte("payer:owner-password"))} {
+		authorization = owner
+		if c := post(pngBytes); c != 200 {
+			t.Fatalf("legacy owner proof: %d", c)
+		}
+	}
+	no = originalNo
+	authorization = "PaymentProof " + grant
+	if err := s.Store.SetAccountStatus(acc.ID, 0, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if c := post(pngBytes); c != 403 {
+		t.Fatalf("disabled payer grant: %d", c)
+	}
+	if err := s.Store.SetAccountStatus(acc.ID, 1, ""); err != nil {
+		t.Fatal(err)
 	}
 	if _, body := get(t, "GET", ts.URL+loc); !strings.Contains(body, "已上传，等待客服核对") {
 		t.Fatalf("page does not show the proof: %s", body)
@@ -143,6 +211,7 @@ func TestManualPayStartUsesCatalogPrice(t *testing.T) {
 		if start.Code != http.StatusFound || !strings.HasPrefix(location, "/pay/order/P") {
 			t.Fatalf("start %d: %d %q", product.id, start.Code, location)
 		}
+		location, _, _ = strings.Cut(location, "#")
 		no := strings.TrimPrefix(location, "/pay/order/")
 		o, err := s.Store.PayOrderByNo(no)
 		if err != nil || o.RID != role.RID || o.ChargeID != product.id || o.AmountCents != product.cents || o.Status != store.PayWaiting {
@@ -200,7 +269,8 @@ func TestPayKlbPage(t *testing.T) {
 	if _, body := get(t, "GET", ts.URL+loc); !strings.Contains(body, "¥38") || !strings.Contains(body, "快乐币20E") {
 		t.Fatalf("order page: %s", body)
 	}
-	o, err := s.Store.PayOrderByNo(strings.TrimPrefix(loc, "/pay/order/"))
+	path, _, _ := strings.Cut(loc, "#")
+	o, err := s.Store.PayOrderByNo(strings.TrimPrefix(path, "/pay/order/"))
 	if err != nil || o.ChargeID != 30001 || o.AmountCents != 3800 || o.RID != role.RID {
 		t.Fatalf("the order: %v %+v", err, o)
 	}

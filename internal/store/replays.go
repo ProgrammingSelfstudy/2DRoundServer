@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
@@ -89,13 +90,40 @@ func scanReplay(row rowScanner) (*Replay, error) {
 	return &r, nil
 }
 
-// ReplayByID reads a replay; viewer is the role whose collect mark is filled in. It reports nil when there is none.
-func (s *Store) ReplayByID(id, viewer int64) (*Replay, error) {
-	r, err := scanReplay(s.db.QueryRow(`SELECT `+replayCols+` FROM replays r WHERE r.id=?`, viewer, id))
+// All role IDs in this database are globally unique, including real opponents from other realms.
+// A public tower record in the floor UI and a settled prediction are realm-scoped spectator
+// invitations. Neither invitation publishes the recording in the global library.
+const replayVisible = `(r.public=1 OR r.a_rid=v.rid OR r.b_rid=v.rid
+    OR EXISTS (SELECT 1 FROM replay_viewers g WHERE g.replay_id=r.id AND g.rid=v.rid)
+    OR EXISTS (SELECT 1 FROM star_tower_replay_records t WHERE t.replay_id=r.id
+        AND t.srv_id=v.srv_id AND t.owner_id=0 AND t.kind IN (1,2))
+    OR EXISTS (SELECT 1 FROM peak_prediction_matches m WHERE m.replay_id=r.id
+        AND m.srv_id=v.srv_id AND m.winner<>0))`
+
+// ReplayByID reads a script only when the authenticated role can view it.
+func (s *Store) ReplayByID(id, rid int64) (*Replay, error) {
+	r, err := scanReplay(s.db.QueryRow(`SELECT `+replayCols+` FROM replays r JOIN roles v ON v.rid=?
+        WHERE r.id=? AND `+replayVisible, rid, rid, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	return r, err
+}
+
+// GrantReplayViews records read-only invitations from a server-generated report. IDs are
+// selected by the caller from a trusted scoreboard or team log, never from a client request.
+func (s *Store) GrantReplayViews(rid, combat int64, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT OR IGNORE INTO replay_viewers(replay_id,rid)
+        SELECT id,? FROM replays WHERE id IN (SELECT value FROM json_each(?))
+        AND combat_type=? AND public=0 AND a_rid<>? AND b_rid<>?`, rid, string(list), combat, rid, rid)
+	return err
 }
 
 func (s *Store) replayList(q string, args ...any) ([]Replay, error) {
@@ -122,7 +150,7 @@ func (s *Store) ReplaysOf(rid int64, limit int) ([]Replay, error) {
 
 // CollectedReplays lists the replays a role collected, the newest first.
 func (s *Store) CollectedReplays(rid int64) ([]Replay, error) {
-	return s.replayList(`SELECT `+replayCols+` FROM replays r JOIN replay_collects c ON c.replay_id=r.id WHERE c.rid=? ORDER BY r.id DESC`, rid, rid)
+	return s.replayList(`SELECT `+replayCols+` FROM replays r JOIN replay_collects c ON c.replay_id=r.id JOIN roles v ON v.rid=c.rid WHERE c.rid=? AND `+replayVisible+` ORDER BY r.id DESC`, rid, rid)
 }
 
 type ReplayFilter struct {
@@ -172,23 +200,45 @@ func (s *Store) PublicReplays(viewer int64, filter ReplayFilter, start, num int)
 	return list, total, err
 }
 
-// SetReplayCollect marks or unmarks a replay as collected; it reports false when the replay does not exist.
+// SetReplayCollect changes only the viewer's bookmark. A stale bookmark can always
+// be removed and cannot make a legacy private recording readable.
 func (s *Store) SetReplayCollect(rid, id int64, on bool) (bool, error) {
-	r, err := s.ReplayByID(id, rid)
-	if err != nil || r == nil {
+	if on {
+		res, err := s.db.Exec(`INSERT INTO replay_collects(rid,replay_id)
+            SELECT v.rid,r.id FROM replays r JOIN roles v ON v.rid=? WHERE r.id=? AND `+replayVisible+`
+            ON CONFLICT(rid,replay_id) DO UPDATE SET replay_id=excluded.replay_id`, rid, id)
+		if err != nil {
+			return false, err
+		}
+		count, err := res.RowsAffected()
+		return count > 0, err
+	}
+	res, err := s.db.Exec(`DELETE FROM replay_collects WHERE rid=? AND replay_id=?`, rid, id)
+	if err != nil {
 		return false, err
 	}
-	if on {
-		_, err = s.db.Exec(`INSERT OR IGNORE INTO replay_collects(rid,replay_id) VALUES(?,?)`, rid, id)
-	} else {
-		_, err = s.db.Exec(`DELETE FROM replay_collects WHERE rid=? AND replay_id=?`, rid, id)
+	count, err := res.RowsAffected()
+	if err != nil || count > 0 {
+		return count > 0, err
 	}
-	return err == nil, err
+	r, err := s.ReplayByID(id, rid)
+	return r != nil, err
 }
 
-// BumpReplay adds to the counters of a replay; share also makes it public.
-func (s *Store) BumpReplay(id, likes, shares, plays int64) error {
-	_, err := s.db.Exec(`UPDATE replays SET likes=likes+?, shares=shares+?, plays=plays+?, public=CASE WHEN ?>0 THEN 1 ELSE public END WHERE id=?`,
-		likes, shares, plays, shares, id)
+// ShareReplay allows either participant to publish, and any viewer to reshare an already
+// public recording. Having seen a ranked or tournament report gives no publication rights.
+func (s *Store) ShareReplay(rid, id int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE replays SET shares=shares+1,public=1
+        WHERE id=? AND ?>0 AND (public=1 OR a_rid=? OR b_rid=?)`, id, rid, rid, rid)
+	if err != nil {
+		return false, err
+	}
+	count, err := res.RowsAffected()
+	return count > 0, err
+}
+
+// BumpReplay counts a like or play after the caller has authorized the viewer.
+func (s *Store) BumpReplay(id, likes, plays int64) error {
+	_, err := s.db.Exec(`UPDATE replays SET likes=likes+?, plays=plays+? WHERE id=?`, likes, plays, id)
 	return err
 }

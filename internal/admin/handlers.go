@@ -336,9 +336,25 @@ func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request, p *princip
 	writeJSON(w, 200, map[string]any{"items": nonNil(rows), "total": total})
 }
 
+func (s *Server) requestKick(rid, beforeRevision int64) (bool, error) {
+	path := "/kick?rid=" + strconv.FormatInt(rid, 10)
+	if beforeRevision > 0 {
+		path += "&before_account_revision=" + strconv.FormatInt(beforeRevision, 10)
+	}
+	var res struct {
+		Kicked *bool `json:"kicked"`
+	}
+	if err := s.gateway("POST", path, &res); err != nil {
+		return false, err
+	}
+	if res.Kicked == nil {
+		return false, errors.New("gateway omitted kick result")
+	}
+	return *res.Kicked, nil
+}
 func (s *Server) kick(rid int64) {
-	if err := s.gateway("POST", "/kick?rid="+strconv.FormatInt(rid, 10), nil); err != nil {
-		s.Log.Printf("admin: kick of role %d failed (the ban holds, the player stays online until they reconnect): %v", rid, err)
+	if _, err := s.requestKick(rid, 0); err != nil {
+		s.Log.Printf("admin: kick of role %d unconfirmed: %v", rid, err)
 	}
 }
 
@@ -366,16 +382,31 @@ func (s *Server) banAccount(w http.ResponseWriter, r *http.Request, p *principal
 		internalErr(w, s, err)
 		return
 	}
-	if err := s.Store.SetAccountStatus(id, 0, req.Reason); err != nil {
+	revision, err := s.Store.BanAccount(id, req.Reason)
+	if err != nil {
 		internalErr(w, s, err)
 		return
 	}
-	rids, _ := s.Store.RoleIDsOfAccount(id)
-	for _, rid := range rids {
-		s.kick(rid)
+	rids, listErr := s.Store.RoleIDsOfAccount(id)
+	detail := map[string]any{"id": id, "reason": req.Reason, "session_revision": revision, "role_list_complete": listErr == nil}
+	kicked, unconfirmed := 0, 0
+	if listErr != nil {
+		s.Log.Printf("admin: ban of account %d committed, could not enumerate roles: %v", id, listErr)
 	}
-	s.audit(r, p, "account.ban", acc.Account, map[string]any{"id": id, "reason": req.Reason, "roles_kicked": len(rids)})
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	for _, rid := range rids {
+		yes, err := s.requestKick(rid, revision)
+		if err != nil {
+			unconfirmed++
+			s.Log.Printf("admin: ban kick of role %d unconfirmed: %v", rid, err)
+		} else if yes {
+			kicked++
+		}
+	}
+	detail["roles_kick_attempted"] = len(rids)
+	detail["roles_kicked"] = kicked
+	detail["roles_kick_unconfirmed"] = unconfirmed
+	s.audit(r, p, "account.ban", acc.Account, detail)
+	writeJSON(w, 200, map[string]any{"ok": true, "roles_kick_attempted": len(rids), "roles_kicked": kicked, "roles_kick_unconfirmed": unconfirmed, "role_list_complete": listErr == nil})
 }
 
 func (s *Server) unbanAccount(w http.ResponseWriter, r *http.Request, p *principal) {
@@ -853,15 +884,13 @@ func (s *Server) kickRole(w http.ResponseWriter, r *http.Request, p *principal) 
 		internalErr(w, s, err)
 		return
 	}
-	var res struct {
-		Kicked bool `json:"kicked"`
-	}
-	if err := s.gateway("POST", "/kick?rid="+strconv.FormatInt(rid, 10), &res); err != nil {
-		fail(w, http.StatusBadGateway, "the gateway could not be reached: "+err.Error())
+	kicked, err := s.requestKick(rid, 0)
+	if err != nil {
+		fail(w, http.StatusBadGateway, "the gateway could not confirm the kick: "+err.Error())
 		return
 	}
-	s.audit(r, p, "role.kick", role.Name, map[string]any{"rid": rid, "srv_id": role.SrvID, "was_online": res.Kicked})
-	writeJSON(w, 200, map[string]bool{"ok": true, "kicked": res.Kicked})
+	s.audit(r, p, "role.kick", role.Name, map[string]any{"rid": rid, "srv_id": role.SrvID, "was_online": kicked})
+	writeJSON(w, 200, map[string]bool{"ok": true, "kicked": kicked})
 }
 
 func sortedKeys(m map[int64]int64) []int64 {

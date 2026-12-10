@@ -155,13 +155,18 @@ func RegisterCharge(r *gateway.Router, st *store.Store, payBase string) {
 		if role == nil {
 			return nil
 		}
-		o, err := CreateChargeOrder(st, role, req.Int("charge_id"), s.Now())
+		checkout, err := CreateChargeCheckout(st, role, req.Int("charge_id"), s.Now())
 		switch {
 		case errors.Is(err, ErrNoProduct), errors.Is(err, ErrNotPayable), errors.Is(err, ErrTooManyOpen):
 			return s.Send(10947, proto.Message{"code": 0, "url": ""})
 		case err != nil:
 			return err
 		}
-		return s.Send(10947, proto.Message{"code": 1, "url": strings.TrimRight(payBase, "/") + "/pay/order/" + o.OrderNo})
+		// Older H5 builds reject all fragments. notify_url was unused in H5;
+		// the marker opts in without adding a field or making a callback.
+		if isH5RoleSession(s) && req.Str("notify_url") != "h5-proof-v1" {
+			checkout, _, _ = strings.Cut(checkout, "#")
+		}
+		return s.Send(10947, proto.Message{"code": 1, "url": strings.TrimRight(payBase, "/") + checkout})
 	})
 }

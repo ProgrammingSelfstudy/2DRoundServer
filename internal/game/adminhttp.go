@@ -169,12 +169,26 @@ func (m *MailService) AdminHandler() http.Handler {
 			http.Error(w, "rid is required", http.StatusBadRequest)
 			return
 		}
+		var before int64
+		if raw := r.URL.Query().Get("before_account_revision"); raw != "" {
+			before, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil || before <= 0 {
+				http.Error(w, "invalid account revision", http.StatusBadRequest)
+				return
+			}
+		}
 		sess := m.Hub.Online(rid)
+		if sess != nil && before > 0 {
+			if a := sess.Account(); a == nil || a.SessionRevision >= before {
+				sess = nil
+			}
+		}
+		kicked := false
 		if sess != nil {
 			sess.Send(10310, proto.Message{"is_show": 1, "msg": "账号已被封禁或被管理员下线"}) // 10310: the client's "you were disconnected" message
-			sess.Close()
+			kicked = sess.Close()
 		}
-		json.NewEncoder(w).Encode(map[string]bool{"kicked": sess != nil})
+		json.NewEncoder(w).Encode(map[string]bool{"kicked": kicked})
 	})
 	mux.HandleFunc("GET /online", func(w http.ResponseWriter, r *http.Request) {
 		if q := r.URL.Query().Get("rid"); q != "" {

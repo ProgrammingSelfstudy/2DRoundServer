@@ -254,6 +254,7 @@ go test ./internal/admincoverage ./internal/game -run 'Test(AdminCoverage|Scan|R
 | table | `redeem_codes` | 兑换码配置/兑换码页 | 列表/创建/删除及已用次数（read/write）；有专用页：兑换码管理 | 保留专用入口/不提供通用表视图 | 有专用页：兑换码管理 | [035_role_misc.sql](../internal/store/migrations/035_role_misc.sql) |
 | table | `redeem_uses` | 兑换码领取明细 | 兑换码页查看已用次数；表视图注册：按角色只读分页显示兑换码及使用时间，含COUNT摘要（read） | 已接API及通用表浏览，不提供逐表编辑/清空 | 仅显示该角色的使用记录；不允许重置兑换次数 | [035_role_misc.sql](../internal/store/migrations/035_role_misc.sql) |
 | table | `replay_collects` | 录像收藏关系 | 表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [046_replays.sql](../internal/store/migrations/046_replays.sql) |
+| table | `replay_viewers` | 录像观赛授权 | 仅由游戏服务记录录像观赛授权 | 排除通用管理表视图 | 参战者和公开录像已有独立授权规则 | [085_replay_viewers.sql](../internal/store/migrations/085_replay_viewers.sql) |
 | table | `peak_entrants` | 巅峰赛参赛及积分 | 表视图注册，名次、积分、场次与领奖记录只读查看 | 已接通用只读表浏览 | 阵容快照供比赛结算使用 | [081_local_competition.sql](../internal/store/migrations/081_local_competition.sql) |
 | table | `peak_matches` | 巅峰赛对战记录 | 表视图注册，对战双方、胜方和录像编号只读查看 | 已接通用只读表浏览 | 比赛、积分和录像由场次事务结算 | [081_local_competition.sql](../internal/store/migrations/081_local_competition.sql) |
 | table | `peak_prediction_matches` | 巅峰赛竞猜赛程 | 表视图注册，赛程及结算只读查看 | 已接通用只读表浏览 | 冻结阵容仅供战斗服务使用 | [082_advanced_trials.sql](../internal/store/migrations/082_advanced_trials.sql) |

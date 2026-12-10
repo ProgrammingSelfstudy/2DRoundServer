@@ -1,0 +1,1 @@
+ALTER TABLE accounts ADD COLUMN session_revision INTEGER NOT NULL DEFAULT 0;

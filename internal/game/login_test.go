@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -415,12 +416,16 @@ func TestRoleListRejections(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, r)
 		}
 	}
-	// banned account: tokens are revoked on ban, and a fresh token must still be refused
-	e.st.SetAccountStatus(a.ID, 0, "test")
-	tok2, _ := e.st.IssueToken(a.ID, 3600)
+	// Banning revokes existing credentials and prevents fresh issuance.
+	if err := e.st.SetAccountStatus(a.ID, 0, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.IssueToken(a.ID, 3600); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("banned account issued token: %v", err)
+	}
 	c := e.dial(true)
-	c.send(1164, loginArgs("u1", tok2))
-	if r := c.recv(1164); r.Int("code") != 2 || !strings.Contains(r.Str("msg"), "封禁") {
+	c.send(1164, loginArgs("u1", tok))
+	if r := c.recv(1164); r.Int("code") != codeDrop {
 		t.Fatalf("banned: %v", r)
 	}
 	// maintenance

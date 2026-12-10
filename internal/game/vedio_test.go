@@ -164,11 +164,16 @@ func TestVedioFiltersBeforePaging(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, err := e.st.AddReplay(store.Replay{SrvID: role.SrvID, CombatType: combat, Stage: stage, Meta: string(meta)})
+		id, err := e.st.AddReplay(store.Replay{SrvID: role.SrvID, ARID: role.RID, CombatType: combat, Stage: stage, Meta: string(meta)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := e.st.BumpReplay(id, likes, shares, 0); err != nil {
+		if shares > 0 {
+			if ok, err := e.st.ShareReplay(role.RID, id); err != nil || !ok {
+				t.Fatalf("publish fixture: %v, %v", ok, err)
+			}
+		}
+		if err := e.st.BumpReplay(id, likes, 0); err != nil {
 			t.Fatal(err)
 		}
 		return id

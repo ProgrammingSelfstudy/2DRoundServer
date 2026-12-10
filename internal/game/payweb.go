@@ -1,6 +1,7 @@
 package game
 
 import (
+	"crypto/rand"
 	"fmt"
 	"time"
 
@@ -75,7 +76,7 @@ func payWebCharge(st *store.Store, role *store.Role, productID, money int64, now
 	if err != nil {
 		return nil, err
 	}
-	o, err := openChargeOrder(st, role, p, offerID, 0)
+	o, err := openChargeOrder(st, role, p, offerID, 0, "P"+rand.Text())
 	if err != nil {
 		return nil, err
 	}

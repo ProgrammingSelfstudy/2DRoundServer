@@ -6,7 +6,6 @@ import (
 	"html/template"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +22,17 @@ import (
 var payPage = template.Must(template.New("pay").Parse(`<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>充值</title>
+<script>
+var proofGrant=(function(){
+  var storageKey='payment-proof:'+{{.No}}, match=/^#proof=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+  var grant=match?match[1]:'';
+  if(location.hash)history.replaceState(null,'',location.pathname+location.search);
+  try{if(!{{.Waiting}}){sessionStorage.removeItem(storageKey);return ''}
+    if(grant)sessionStorage.setItem(storageKey,grant);else grant=sessionStorage.getItem(storageKey)||'';
+  }catch(e){}
+  return grant;
+})();
+</script>
 <style>
 body{margin:0;background:#f4f1ea;color:#2b2b2b;font:16px/1.5 -apple-system,"PingFang SC",sans-serif}
 main{max-width:460px;margin:0 auto;padding:16px}
@@ -47,18 +57,41 @@ small{color:#777}
 {{if .Notice}}<p>{{.Notice}}</p>{{end}}
 <small>付款后请保持本页打开，到账后会自动显示。客服确认后到账，通常需要几分钟。</small></div>
 <div class="card proof"><b>上传付款截图（可加快核对）</b>
+<div id="owner" hidden><p>请用下单角色的账号验证后上传截图。</p>
+<label>游戏账号 <input id="account" autocomplete="username"></label>
+<label>密码 <input id="password" type="password" autocomplete="current-password"></label></div>
 <p><input id="pf" type="file" accept="image/*"></p>
 <button id="pb" type="button">{{if .Proof}}重新上传{{else}}上传截图{{end}}</button>
 <div id="pm" class="msg">{{if .Proof}}已上传，等待客服核对{{end}}</div></div>
 <script>
 (function(){var pf=document.getElementById('pf'),pb=document.getElementById('pb'),pm=document.getElementById('pm');
+var owner=document.getElementById('owner'),account=document.getElementById('account'),password=document.getElementById('password');
+// A same-origin game session can recover an old order. An external checkout
+// origin receives only the order grant supplied by the game.
+var sessionToken='';
+try{var saved=JSON.parse(localStorage.getItem('session')||'{}');
+  if(Number(saved.rid)==={{.RID}}&&typeof saved.token==='string')sessionToken=saved.token;
+}catch(e){}
+owner.hidden=!!(proofGrant||sessionToken);
 function shrink(f){return new Promise(function(ok){var im=new Image();im.onload=function(){var k=Math.min(1,1280/Math.max(im.width,im.height)),c=document.createElement('canvas');
 c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
 c.toBlob(function(b){ok(b||f)},'image/jpeg',0.8)};im.onerror=function(){ok(f)};im.src=URL.createObjectURL(f)})}
 pb.onclick=function(){var f=pf.files[0];if(!f){pm.textContent='请先选择截图';return}
+var auth;
+if(proofGrant)auth='PaymentProof '+proofGrant;
+else if(sessionToken)auth='Bearer '+sessionToken;
+else {
+  if(!account.value||!password.value){pm.textContent='请填写下单账号和密码';return}
+  auth='Basic '+btoa(Array.from(new TextEncoder().encode(account.value+':'+password.value),function(b){return String.fromCharCode(b)}).join(''));
+}
 pb.disabled=true;pm.textContent='上传中…';
-shrink(f).then(function(b){return fetch('/pay/proof/{{.No}}',{method:'POST',body:b})}).then(function(r){
-if(r.ok){pm.textContent='已上传，等待客服核对';pb.textContent='重新上传'}
+shrink(f).then(function(b){return fetch('/pay/proof/{{.No}}',{method:'POST',body:b,headers:{Authorization:auth},mode:'same-origin',credentials:'omit',redirect:'error'})}).then(function(r){
+if(r.ok){pm.textContent='已上传，等待客服核对';pb.textContent='重新上传';password.value=''}
+else if(r.status==401||r.status==403){
+  if(proofGrant){proofGrant='';try{sessionStorage.removeItem('payment-proof:'+{{.No}})}catch(e){}}
+  else sessionToken='';
+  owner.hidden=!!sessionToken;pm.textContent=sessionToken?'请使用当前角色重新上传':'请验证下单角色的账号和密码';
+}
 else if(r.status==413){pm.textContent='图片太大，请换一张'}
 else if(r.status==415){pm.textContent='只支持 png、jpg、webp 图片'}
 else if(r.status==409){pm.textContent='订单已处理，无需上传'}
@@ -147,6 +180,18 @@ func (s *Server) payProof(w http.ResponseWriter, r *http.Request, no string) {
 		http.Error(w, "post only", http.StatusMethodNotAllowed)
 		return
 	}
+	o, err := s.Store.PayOrderByNo(no)
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "order", http.StatusInternalServerError)
+		return
+	}
+	if !s.proofOwner(w, r, o) {
+		return
+	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxProofBytes))
 	if err != nil {
 		http.Error(w, "image too large", http.StatusRequestEntityTooLarge)
@@ -158,6 +203,8 @@ func (s *Server) payProof(w http.ResponseWriter, r *http.Request, no string) {
 		return
 	}
 	switch err := s.Store.SetPayProof(no, mime, data); {
+	case errors.Is(err, store.ErrPaymentAuthorization):
+		http.Error(w, "付款凭证授权已失效", http.StatusForbidden)
 	case errors.Is(err, store.ErrNotFound):
 		http.NotFound(w, r)
 	case errors.Is(err, store.ErrConflict):
@@ -168,6 +215,34 @@ func (s *Server) payProof(w http.ResponseWriter, r *http.Request, no string) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"ok":true}`))
 	}
+}
+
+func (s *Server) proofOwner(w http.ResponseWriter, r *http.Request, order *store.PayOrder) bool {
+	if grant, ok := strings.CutPrefix(r.Header.Get("Authorization"), "PaymentProof "); ok {
+		if game.ValidChargeProof(order, grant, time.Now()) {
+			return true
+		}
+		http.Error(w, "付款凭证授权已失效", http.StatusForbidden)
+		return false
+	}
+	if r.Header.Get("Authorization") == "" {
+		http.Error(w, "请验证下单角色", http.StatusUnauthorized)
+		return false
+	}
+	role, err := s.Store.RoleByID(order.RID)
+	if err != nil {
+		http.Error(w, "无法验证下单角色", http.StatusForbidden)
+		return false
+	}
+	if user, password, ok := r.BasicAuth(); ok {
+		return s.verifyPaymentOwner(w, r, role, user, password)
+	}
+	acc, err := s.authenticated(r)
+	if err == nil && acc.ID == role.AccountID && role.Status == 1 {
+		return true
+	}
+	http.Error(w, "请验证下单角色", http.StatusForbidden)
+	return false
 }
 
 // payStart opens an order from the call the client's pay function makes (the JSON of sdkOnPay: roleId, productId, price, ...)
@@ -223,7 +298,7 @@ func (s *Server) openOrder(w http.ResponseWriter, r *http.Request, rid, cid int6
 	if !s.orderOwner(w, r, role, cid) {
 		return
 	}
-	o, err := game.CreateChargeOrder(s.Store, role, cid, time.Now())
+	checkout, err := game.CreateChargeCheckout(s.Store, role, cid, time.Now())
 	switch {
 	case errors.Is(err, game.ErrNoProduct), errors.Is(err, game.ErrNotPayable):
 		http.Error(w, "this product cannot be paid for here yet", http.StatusUnprocessableEntity)
@@ -235,7 +310,7 @@ func (s *Server) openOrder(w http.ResponseWriter, r *http.Request, rid, cid int6
 		http.Error(w, "order", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/pay/order/"+url.PathEscape(o.OrderNo), http.StatusFound)
+	http.Redirect(w, r, checkout, http.StatusFound)
 }
 
 // payRoute handles the paths under /pay/.

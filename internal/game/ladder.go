@@ -898,7 +898,7 @@ func (l *ladderSvc) godLog(s *gateway.Session, _ proto.Message) error {
 			"def_rid": e.DefRID, "def_srv_id": e.DefSrv, "def_name": e.DefName, "def_face": e.DefFace, "def_rank": e.DefRank, "ret": e.Ret, "replay_id": e.ReplayID,
 			"time": e.Time, "atk_face_update_time": 0, "atk_face_file": "", "def_face_update_time": 0, "def_face_file": ""})
 	}
-	return s.Send(24311, proto.Message{"replay_srv_id": v.role.SrvID, "log_list": out})
+	return sendReplayReport(s, l.st, 24311, proto.Message{"replay_srv_id": v.role.SrvID, "log_list": out}, combatLadder, out, "replay_id")
 }
 
 func (l *ladderSvc) isOpen(s *gateway.Session, _ proto.Message) error {

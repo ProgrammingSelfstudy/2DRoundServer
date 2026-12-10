@@ -41,7 +41,20 @@ func TestDramaPassVideos(t *testing.T) {
 	if r := c.recv(13020); r.Int("val") != 0 {
 		t.Fatalf("progress alone: %v", r)
 	}
-	c2, _ := e.enter("dp2", "新手")
+	c2, spectator := e.enter("dp2", "新手")
+	// The board awards a viewer access to its selected clear, independently of library sharing.
+	id := log[0].Int("repaly_id")
+	if before, err := e.st.ReplayByID(id, spectator.RID); err != nil || before != nil {
+		t.Fatalf("before receipt of a campaign board: %+v %v", before, err)
+	}
+	c2.send(13015, proto.Message{"dun_id": first.ID})
+	board := c2.recv(13015)
+	if entries := board.Arr("dungeon_replay_log"); len(entries) != 3 || entries[0].Int("repaly_id") != id {
+		t.Fatalf("spectator board: %+v", board)
+	}
+	if visible, err := e.st.ReplayByID(id, spectator.RID); err != nil || visible == nil || visible.Public {
+		t.Fatalf("authorized campaign spectator: %+v %v", visible, err)
+	}
 	c2.send(13020, proto.Message{})
 	if r := c2.recv(13020); r.Int("val") != 0 {
 		t.Fatalf("a new role: %v", r)

@@ -301,18 +301,18 @@ func (c *champSvc) myMatch(s *gateway.Session, _ proto.Message) error {
 		if p.ev != nil {
 			if me := c.indexOf(p.ev, role.RID); me >= 0 {
 				if r, j, ok := c.myMatchIndex(p.ev, me, p.round); ok {
-					return s.Send(c.id(20252), c.matchMsg(p.ev, r, j, now.Unix(), me))
+					return c.sendMatchReport(s, 20252, c.matchMsg(p.ev, r, j, now.Unix(), me))
 				}
 			}
 		}
-		return s.Send(c.id(20252), empty)
+		return c.sendMatchReport(s, 20252, empty)
 	})
 }
 
 func (c *champSvc) guessMatch(s *gateway.Session, _ proto.Message) error {
 	return c.view(s, func(role *store.Role, stt *champState, p champPhase, now time.Time) error {
 		if p.ev == nil || p.round < 0 {
-			return s.Send(c.id(20253), proto.Message{"step": 0, "round": 0, "group": 0, "ret": 0, "replay_id": 0})
+			return c.sendMatchReport(s, 20253, proto.Message{"step": 0, "round": 0, "group": 0, "ret": 0, "replay_id": 0})
 		}
 		ev, r := p.ev, p.round
 		j := ev.Guess[r]
@@ -325,7 +325,7 @@ func (c *champSvc) guessMatch(s *gateway.Session, _ proto.Message) error {
 				msg["bet_type"], msg["bet_val"] = b.Side, b.Amount
 			}
 		}
-		return s.Send(c.id(20253), msg)
+		return c.sendMatchReport(s, 20253, msg)
 	})
 }
 
@@ -381,7 +381,7 @@ func (c *champSvc) myBets(s *gateway.Session, _ proto.Message) error {
 				list = append(list, m)
 			}
 		}
-		return s.Send(c.id(20255), proto.Message{"list": list})
+		return c.sendMatchReport(s, 20255, proto.Message{"list": list})
 	})
 }
 
@@ -423,7 +423,7 @@ func (c *champSvc) myLog(s *gateway.Session, _ proto.Message) error {
 				}
 			}
 		}
-		return s.Send(c.id(20258), proto.Message{"list": list})
+		return c.sendMatchReport(s, 20258, proto.Message{"list": list})
 	})
 }
 
@@ -481,7 +481,7 @@ func (c *champSvc) group32(s *gateway.Session, _ proto.Message) error {
 				list = append(list, proto.Message{"group": g + 1, "pos_list": slots})
 			}
 		}
-		return s.Send(c.id(20260), proto.Message{"list": list})
+		return c.sendMatchReport(s, 20260, proto.Message{"list": list})
 	})
 }
 
@@ -505,7 +505,7 @@ func (c *champSvc) top4(s *gateway.Session, _ proto.Message) error {
 				slots = append(slots, c.slotMsg(ev, idx, int64(sl), ret, replay))
 			}
 		}
-		return s.Send(c.id(20261), proto.Message{"pos_list": slots})
+		return c.sendMatchReport(s, 20261, proto.Message{"pos_list": slots})
 	})
 }
 
@@ -526,12 +526,12 @@ func (c *champSvc) matchAt(s *gateway.Session, req proto.Message) error {
 			for r := champScoreRnds; r <= p.round; r++ {
 				for j, m := range ev.Rounds[r] {
 					if m.Group == req.Int("group") && m.Pos == req.Int("pos") {
-						return s.Send(c.id(20263), c.matchMsg(ev, r, j, now.Unix(), -1))
+						return c.sendMatchReport(s, 20263, c.matchMsg(ev, r, j, now.Unix(), -1))
 					}
 				}
 			}
 		}
-		return s.Send(c.id(20263), proto.Message{"step": 0, "round": 0, "group": 0, "ret": 0, "replay_id": 0})
+		return c.sendMatchReport(s, 20263, proto.Message{"step": 0, "round": 0, "group": 0, "ret": 0, "replay_id": 0})
 	})
 }
 

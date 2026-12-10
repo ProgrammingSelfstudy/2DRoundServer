@@ -50,6 +50,7 @@ type Login struct {
 
 func (l *Login) Register(r *gateway.Router) {
 	l.router = r
+	r.AccountStore = l.Store
 	r.Handle(1164, l.roleList)
 	r.Handle(10191, l.createRole)
 	r.Handle(10192, func(s *gateway.Session, m proto.Message) error { return l.enter(s, m, 10192) })
@@ -76,7 +77,23 @@ func reply1164(s *gateway.Session, code int, msg string, roles []proto.Message) 
 	return s.Send(1164, proto.Message{"code": code, "msg": msg, "roles": roles, "least_career": 0})
 }
 
+func (l *Login) verifySession(s *gateway.Session) error {
+	if a := s.Account(); a != nil {
+		ok, err := l.Store.SessionCurrent(a)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return gateway.ErrClose
+		}
+	}
+	return nil
+}
+
 func (l *Login) roleList(s *gateway.Session, req proto.Message) error {
+	if err := l.verifySession(s); err != nil {
+		return err
+	}
 	args := argMap(req)
 	acc, err := l.Store.AccountByToken(args["token"])
 	if err != nil || acc.Account != args["account"] {
@@ -84,6 +101,9 @@ func (l *Login) roleList(s *gateway.Session, req proto.Message) error {
 			return err
 		}
 		return reply1164(s, codeDrop, "登录凭证无效，请重新登录", nil)
+	}
+	if old := s.Account(); old != nil && old.ID == acc.ID && old.SessionRevision != acc.SessionRevision {
+		return gateway.ErrClose
 	}
 	if acc.Status != 1 {
 		return reply1164(s, codeDrop, "账号已被封禁", nil)
@@ -135,6 +155,9 @@ func validName(name string) bool {
 }
 
 func (l *Login) createRole(s *gateway.Session, req proto.Message) error {
+	if err := l.verifySession(s); err != nil {
+		return err
+	}
 	fail := func(msg string) error {
 		return s.Send(10191, proto.Message{"code": codeFail, "msg": msg, "rid": 0, "srv_id": l.SrvID, "name": "", "reg_time": 0})
 	}
@@ -182,6 +205,9 @@ func (l *Login) createRole(s *gateway.Session, req proto.Message) error {
 
 // enter implements 10192 (login) and 10193 (relogin); both answer with the same fields.
 func (l *Login) enter(s *gateway.Session, req proto.Message, cmd uint16) error {
+	if err := l.verifySession(s); err != nil {
+		return err
+	}
 	fail := func(code int, msg string) error {
 		return s.Send(cmd, proto.Message{"code": code, "msg": msg, "timestamp": s.Now().Unix(), "world_lev": 0})
 	}

@@ -311,3 +311,27 @@ func TestLoginTokenMigration(t *testing.T) {
 		}
 	}
 }
+
+// A failure to revoke credentials must also roll back the persisted status and
+// session revision, so the admin can retry the whole ban.
+func TestAccountBanRollsBackWithTokenRevocation(t *testing.T) {
+	st := open(t)
+	a, err := st.FindOrCreateAccount("symlf", "ban-rollback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := st.IssueToken(a.ID, 3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`CREATE TRIGGER abort_test_delete BEFORE DELETE ON login_tokens BEGIN SELECT RAISE(ABORT,'simulated failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.BanAccount(a.ID, "test"); err == nil {
+		t.Fatal("ban unexpectedly committed")
+	}
+	restored, err := st.AccountByToken(token)
+	if err != nil || restored.Status != 1 || restored.SessionRevision != a.SessionRevision || restored.BanReason != "" {
+		t.Fatalf("partial ban after rollback: %+v %v", restored, err)
+	}
+}

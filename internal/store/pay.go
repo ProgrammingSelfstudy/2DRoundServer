@@ -287,11 +287,19 @@ func (s *Store) SetPayProof(no, mime string, data []byte) error {
 		return err
 	}
 	defer tx.Rollback()
-	o, err := scanPay(tx.QueryRow(`SELECT `+payCols+` FROM pay_orders WHERE order_no=?`, no))
+	var status int
+	var ownerActive bool
+	err = tx.QueryRow(`SELECT o.status, EXISTS (
+		SELECT 1 FROM roles r JOIN accounts a ON a.id=r.account_id
+		WHERE r.rid=o.rid AND r.status=1 AND a.status=1
+	) FROM pay_orders o WHERE o.order_no=?`, no).Scan(&status, &ownerActive)
 	if err != nil {
-		return err
+		return wrapNoRows(err)
 	}
-	if o.Status != PayWaiting {
+	if !ownerActive {
+		return ErrPaymentAuthorization
+	}
+	if status != PayWaiting {
 		return ErrConflict
 	}
 	if _, err := tx.Exec(`INSERT INTO pay_proofs(order_no,mime,data) VALUES(?,?,?) ON CONFLICT(order_no) DO UPDATE SET mime=excluded.mime,data=excluded.data`, no, mime, data); err != nil {

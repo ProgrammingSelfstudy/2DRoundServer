@@ -11,16 +11,23 @@ type Hub struct {
 
 func NewHub() *Hub { return &Hub{byRole: map[int64]*Session{}} }
 
-// Register binds rid to s and returns the session it replaced (if any).
-func (h *Hub) Register(rid int64, s *Session) (previous *Session) {
+// Register binds rid to s and returns any displaced session. A delayed selection
+// from a revoked revision must never displace a session admitted after unban.
+func (h *Hub) Register(rid int64, s *Session) (*Session, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	previous = h.byRole[rid]
-	h.byRole[rid] = s
+	previous := h.byRole[rid]
 	if previous == s {
-		return nil
+		return nil, nil
 	}
-	return previous
+	if previous != nil {
+		current, incoming := previous.Account(), s.Account()
+		if current != nil && incoming != nil && current.ID == incoming.ID && current.SessionRevision > incoming.SessionRevision {
+			return nil, ErrClose
+		}
+	}
+	h.byRole[rid] = s
+	return previous, nil
 }
 
 // Unregister removes s, but only if it is still the registered session for rid.

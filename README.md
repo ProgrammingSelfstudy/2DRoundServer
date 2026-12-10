@@ -35,7 +35,7 @@ node --test internal/admin/webtest/lib.test.mjs   # the web UI's pure logic
 go run ./cmd/loginhttp -config configs/dev.yaml   # :8081
 go run ./cmd/gateway   -config configs/dev.yaml   # :8800 (+ loopback control endpoint :8801)
 make admin-ui-embed    # regenerate the tracked UI after frontend edits (Node 22.22.2 / pnpm 10.11.0)
-go run ./cmd/admin     -config configs/dev.yaml   # :8080, prints the first admin password once
+go run ./cmd/admin     -config configs/dev.yaml   # :8080, initialize the first account locally with -init-admin (see docs/ADMIN_API.md)
 ```
 `go run ./cmd/pcapdecode -in session.pcapng` reads a packet capture of the original game (pcap or pcapng, e.g. from the Android app PCAPdroid) and prints every game frame decoded with the server's field tables as JSON lines; it only reads the file (`docs/CAPTURE_GUIDE.md` says what to capture). A scripted client, `go run ./cmd/bot -user <name>` (against a running `loginhttp` and `gateway`), plays the main line over the real wire (login, create role, hero list, formation, three campaign fights, hook income, quests, achievements, summon state, ranking) and prints one line per step; it exits 1 when a step fails. It checks the real processes, configuration and database without a phone (it caught nothing yet, but the unit tests never start the binaries).
 Or start all three in one terminal with `make dev` (`go run ./cmd/devall`; output is prefixed per service, Ctrl+C stops all). `make test` runs vet, the web tests and `go test -race`.

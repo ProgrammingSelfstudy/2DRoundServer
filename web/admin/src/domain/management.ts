@@ -43,6 +43,19 @@ export function banReason(value: string) {
   if ([...value].length > 200) throw Error("封禁原因最多 200 字");
   return { reason: value };
 }
+export interface BanReply {
+  roles_kicked: number;
+  roles_kick_unconfirmed: number;
+  role_list_complete: boolean;
+}
+export function banFeedback(reply: BanReply) {
+  const confirmed = `账号已封禁，网关确认下线 ${reply.roles_kicked} 个角色`;
+  if (!reply.role_list_complete)
+    return { type: "warning" as const, message: `${confirmed}。角色列表读取不完整，可重试下线。` };
+  if (reply.roles_kick_unconfirmed)
+    return { type: "warning" as const, message: `${confirmed}，另有 ${reply.roles_kick_unconfirmed} 个角色未获确认，可重试下线。` };
+  return { type: "success" as const, message: confirmed };
+}
 export function ticketAnswer(content: string) {
   if (!content.trim() || [...content].length > 1000) throw Error("回复内容须为 1 到 1000 字");
   return { content };

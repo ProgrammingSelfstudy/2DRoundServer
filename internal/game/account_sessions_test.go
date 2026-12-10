@@ -75,6 +75,7 @@ func TestAccountBanRevokesSessionsAcrossGateways(t *testing.T) {
 	enter(online2, r2)
 	picker := auth(second, a.Account, tok, r2.SrvID)
 	creator := auth(first, a.Account, tok, r1.SrvID)
+	reconnector := auth(first, a.Account, tok, r1.SrvID)
 	idlePicker := auth(second, a.Account, tok, r2.SrvID)
 	unrelated := auth(second, "unrelated", otherToken, r2.SrvID)
 	rev, err := admin.BanAccount(a.ID, "test")
@@ -98,6 +99,8 @@ func TestAccountBanRevokesSessionsAcrossGateways(t *testing.T) {
 	}
 	picker.send(10192, proto.Message{"rid": r2.RID, "srv_id": r2.SrvID})
 	closed(picker)
+	reconnector.send(10193, proto.Message{"rid": r1.RID, "srv_id": r1.SrvID})
+	closed(reconnector)
 	creator.send(10191, proto.Message{"name": "unexpected", "sex": 1, "career": 1})
 	closed(creator)
 	if rows, err := admin.RolesByAccount(a.ID, r1.SrvID); err != nil || len(rows) != 1 {
@@ -127,4 +130,12 @@ func TestAccountBanRevokesSessionsAcrossGateways(t *testing.T) {
 	}
 	fresh.send(1169, nil)
 	fresh.recv(1169)
+	sibling, err := admin.CreateRole(a.ID, r1.SrvID, "另一角色", 1, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enter(fresh, sibling)
+	if first.gw.Hub.Online(r1.RID) != nil || first.gw.Hub.Online(sibling.RID) == nil {
+		t.Fatal("role switch retained a stale gateway route")
+	}
 }

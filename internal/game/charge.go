@@ -2,7 +2,6 @@ package game
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -233,10 +232,11 @@ func CreateChargeCheckout(st *store.Store, role *store.Role, chargeID int64, now
 }
 
 func proofOrderNumber(grant string) string {
-	digest := sha256.Sum256([]byte(grant))
-	return "P" + base64.RawURLEncoding.EncodeToString(digest[:])
+	return store.ProofOrderNumber(grant)
 }
 
+// ValidChargeProof checks the original grant's binding and lifetime. Player-facing handlers
+// use Store.OrderAccess to also check current ownership and any rotated credential.
 func ValidChargeProof(o *store.PayOrder, grant string, now time.Time) bool {
 	return len(grant) == 43 && proofOrderNumber(grant) == o.OrderNo &&
 		now.Before(time.Unix(o.CreatedAt, 0).Add(24*time.Hour))

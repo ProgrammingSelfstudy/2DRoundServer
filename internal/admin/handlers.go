@@ -364,7 +364,8 @@ func (s *Server) banAccount(w http.ResponseWriter, r *http.Request, p *principal
 		return
 	}
 	var req struct {
-		Reason string `json:"reason"`
+		Reason          string `json:"reason"`
+		RetryDisconnect bool   `json:"retry_disconnect"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -373,22 +374,48 @@ func (s *Server) banAccount(w http.ResponseWriter, r *http.Request, p *principal
 		fail(w, 422, "reason is at most 200 characters")
 		return
 	}
-	acc, err := s.Store.AccountByID(id)
+	var acc *store.Account
+	var revision int64
+	err := s.Store.AdminTransaction(func(tx *store.Store) error {
+		var err error
+		acc, err = tx.AccountByID(id)
+		if err != nil {
+			return err
+		}
+		reason := req.Reason
+		if req.RetryDisconnect {
+			if acc.Status != 0 {
+				return store.ErrConflict
+			}
+			revision = acc.SessionRevision
+			if revision > 0 {
+				return nil
+			}
+			// Bans imported from before session revisions need their first fenced kick.
+			reason = acc.BanReason
+		}
+		revision, err = tx.BanAccount(id, reason)
+		return err
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		fail(w, 404, "no such account")
 		return
 	}
-	if err != nil {
-		internalErr(w, s, err)
+	if errors.Is(err, store.ErrConflict) {
+		fail(w, http.StatusConflict, "账号已解封，请刷新列表")
 		return
 	}
-	revision, err := s.Store.BanAccount(id, req.Reason)
 	if err != nil {
 		internalErr(w, s, err)
 		return
 	}
 	rids, listErr := s.Store.RoleIDsOfAccount(id)
-	detail := map[string]any{"id": id, "reason": req.Reason, "session_revision": revision, "role_list_complete": listErr == nil}
+	detail := map[string]any{"id": id, "session_revision": revision, "role_list_complete": listErr == nil}
+	if req.RetryDisconnect {
+		detail["retry_disconnect"] = true
+	} else {
+		detail["reason"] = req.Reason
+	}
 	kicked, unconfirmed := 0, 0
 	if listErr != nil {
 		s.Log.Printf("admin: ban of account %d committed, could not enumerate roles: %v", id, listErr)

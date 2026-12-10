@@ -1,8 +1,10 @@
 package game
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"math/rand"
 	"sort"
 	"time"
@@ -132,14 +134,19 @@ type retWorld struct {
 }
 
 type retCtx struct {
-	role            *store.Role
-	d               *retRole
-	w               *retWorld
-	now             time.Time
-	start, end      int64
-	open, returning bool
-	openDay, until  int64
-	packetTTL       int64
+	previousRole, previousWorld json.RawMessage
+	tx                          *store.Store
+	session                     *gateway.Session
+	db                          *store.Store
+	replies                     []func() error
+	role                        *store.Role
+	d                           *retRole
+	w                           *retWorld
+	now                         time.Time
+	start, end                  int64
+	open, returning             bool
+	openDay, until              int64
+	packetTTL                   int64
 }
 
 func (d *retRole) drawnOf(typeID int64) (n int64) {
@@ -176,17 +183,29 @@ func retLoad(st *store.Store, role *store.Role, now time.Time) (*retCtx, error) 
 	if fresh, err := st.RoleByID(role.RID); err == nil {
 		role = fresh
 	}
-	state, err := loadReturnRole(st, role.RID)
+	c := &retCtx{role: role, now: now, d: &retRole{}, w: &retWorld{}, packetTTL: retNum("effect_time") * 3600}
+	var err error
+	c.previousRole, _, err = st.RoleModule(role.RID, retModule)
 	if err != nil {
 		return nil, err
 	}
-	c := &retCtx{role: role, now: now, d: state, w: &retWorld{}, packetTTL: retNum("effect_time") * 3600}
+	if len(c.previousRole) > 0 {
+		if err := json.Unmarshal(c.previousRole, c.d); err != nil {
+			return nil, err
+		}
+	}
 	c.start, c.end, c.open = ActivityOpen(st, role.SrvID, retCamp, now)
 	if !c.open {
 		return c, nil
 	}
-	if _, err := st.LoadGlobal(role.SrvID, retModule, c.w); err != nil {
+	c.previousWorld, _, err = st.GlobalModule(role.SrvID, retModule)
+	if err != nil {
 		return nil, err
+	}
+	if len(c.previousWorld) > 0 {
+		if err := json.Unmarshal(c.previousWorld, c.w); err != nil {
+			return nil, err
+		}
 	}
 	if c.w.Start != c.start {
 		*c.w = retWorld{Start: c.start}
@@ -214,10 +233,23 @@ func retSave(st *store.Store, c *retCtx) error {
 	if !c.open {
 		return nil
 	}
-	if err := st.SaveGlobal(c.role.SrvID, retModule, c.w); err != nil {
+	world, err := json.Marshal(c.w)
+	if err != nil {
 		return err
 	}
-	return st.SaveState(c.role.RID, retModule, c.d)
+	if !bytes.Equal(c.previousWorld, world) {
+		if err := st.SaveGlobal(c.role.SrvID, retModule, json.RawMessage(world)); err != nil {
+			return err
+		}
+	}
+	role, err := json.Marshal(c.d)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(c.previousRole, role) {
+		return nil
+	}
+	return st.SaveState(c.role.RID, retModule, json.RawMessage(role))
 }
 
 // ReturnEntered is called when a role logs in: a role of level 40 that was away for 16 days while the activity is open is a
@@ -234,29 +266,66 @@ func ReturnEntered(st *store.Store, role *store.Role, now time.Time) {
 	if prev == 0 || now.Unix()-prev < retAwayDays*86400 {
 		return
 	}
-	state, err := loadReturnRole(st, role.RID)
-	if err != nil || (state.Start == start && state.Since > 0) {
-		return
-	}
-	_ = st.SaveState(role.RID, retModule, &retRole{Start: start, Since: now.Unix()})
-}
-
-func retWith(s *gateway.Session, st *store.Store, fn func(c *retCtx) error) error {
 	mu := adminModuleMutex(st, retModule)
 	mu.Lock()
 	defer mu.Unlock()
-	role := s.Role()
+	_ = st.AdminTransaction(func(tx *store.Store) error {
+		state, err := loadReturnRole(tx, role.RID)
+		if err != nil || (state.Start == start && state.Since > 0) {
+			return err
+		}
+		return tx.SaveState(role.RID, retModule, &retRole{Start: start, Since: now.Unix()})
+	})
+}
+
+// A denied purchase may have partially debited a transaction before reporting
+// insufficient funds. Roll back the whole operation, then send its refusal.
+var errReturnCost = errors.New("return action: insufficient funds")
+
+func retWith(s *gateway.Session, st *store.Store, fn func(c *retCtx) error) error {
+	return retForRole(s, st, s.Role(), fn)
+}
+
+// The lock protects changes to the shared packet list. Network I/O starts only
+// after all player, world and balance changes have committed and the lock is free.
+func retForRole(s *gateway.Session, db *store.Store, role *store.Role, fn func(*retCtx) error) error {
 	if role == nil {
 		return nil
 	}
-	c, err := retLoad(st, role, s.Now())
-	if err != nil {
+	var replies []func() error
+	mu := adminModuleMutex(db, retModule)
+	err := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return db.AdminTransaction(func(tx *store.Store) error {
+			c, err := retLoad(tx, role, s.Now())
+			if err != nil {
+				return err
+			}
+			c.tx, c.session, c.db = tx, s, db
+			err = fn(c)
+			replies = c.replies
+			if err != nil {
+				return err
+			}
+			return retSave(tx, c)
+		})
+	}()
+	if err != nil && err != errReturnCost {
 		return err
 	}
-	if err := fn(c); err != nil {
-		return err
+	for _, reply := range replies {
+		if err := reply(); err != nil {
+			return err
+		}
 	}
-	return retSave(st, c)
+	return nil
+}
+
+func (c *retCtx) send(cmd uint16, msg proto.Message) error {
+	s := c.session
+	c.replies = append(c.replies, func() error { return s.Send(cmd, msg) })
+	return nil
 }
 
 func retTaskMsg(c *retCtx, t retTask) proto.Message {
@@ -273,9 +342,6 @@ func retTaskMsg(c *retCtx, t retTask) proto.Message {
 
 // returnEvent counts a game event for the tasks of the day and tells a returning role when one is ready (27906).
 func returnEvent(s *gateway.Session, st *store.Store, role *store.Role, label string, n int64) error {
-	mu := adminModuleMutex(st, retModule)
-	mu.Lock()
-	defer mu.Unlock()
 	if role == nil || n <= 0 {
 		return nil
 	}
@@ -289,33 +355,36 @@ func returnEvent(s *gateway.Session, st *store.Store, role *store.Role, label st
 	if !wanted {
 		return nil
 	}
-	c, err := retLoad(st, role, s.Now())
-	if err != nil || !c.returning {
-		return err
-	}
-	var ready []proto.Message
-	for _, t := range retCfg.Tasks {
-		if t.Label != label || has(c.d.Claimed, t.ID) || c.d.Prog[t.ID] >= t.Target {
-			continue
+	return retForRole(s, st, role, func(c *retCtx) error {
+		if !c.returning {
+			return nil
 		}
-		c.d.Prog[t.ID] = min(c.d.Prog[t.ID]+n, t.Target)
-		ready = append(ready, retTaskMsg(c, t))
-	}
-	if len(ready) == 0 {
+		var ready []proto.Message
+		for _, t := range retCfg.Tasks {
+			if t.Label != label || has(c.d.Claimed, t.ID) || c.d.Prog[t.ID] >= t.Target {
+				continue
+			}
+			c.d.Prog[t.ID] = min(c.d.Prog[t.ID]+n, t.Target)
+			ready = append(ready, retTaskMsg(c, t))
+		}
+		for _, m := range ready {
+			c.send(27906, m)
+		}
 		return nil
-	}
-	if err := retSave(st, c); err != nil {
-		return err
-	}
-	for _, m := range ready {
-		if err := s.Send(27906, m); err != nil {
-			return err
-		}
-	}
-	return nil
+	})
 }
 
 func retGain(s *gateway.Session, st *store.Store, rid int64, list [][2]int64) error {
+	if err := grantReturnItems(st, rid, list); err != nil {
+		return err
+	}
+	if err := sendAssets(s, st, rid); err != nil {
+		return err
+	}
+	return sendBackpack(s, st)
+}
+
+func grantReturnItems(st *store.Store, rid int64, list [][2]int64) error {
 	ga, gi := map[int64]int64{}, map[int64]int64{}
 	var known []sellGain
 	for _, g := range guildGains(list) {
@@ -324,13 +393,16 @@ func retGain(s *gateway.Session, st *store.Store, rid int64, list [][2]int64) er
 		}
 	}
 	splitGains(known, 1, ga, gi)
-	if err := st.Exchange(rid, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
+	return st.Exchange(rid, nil, nil, ga, gi)
+}
+
+func (c *retCtx) gain(list [][2]int64) error {
+	rid, s, db := c.role.RID, c.session, c.db
+	if err := grantReturnItems(c.tx, rid, list); err != nil {
 		return err
 	}
-	if err := sendAssets(s, st, rid); err != nil {
-		return err
-	}
-	return sendBackpack(s, st)
+	c.replies = append(c.replies, func() error { return sendAssets(s, db, rid) }, func() error { return sendBackpack(s, db) })
+	return nil
 }
 
 // retRedbagMsg is the count push (27912); code 2 tells the main screen to show the packet.
@@ -365,52 +437,45 @@ func retGrabMsg(g retGrab) proto.Message {
 // returnRedbagUse is 10515 of the red packet item: each one sent becomes a packet in the server's list. Not told to others: they
 // see it the next time they open the list.
 func returnRedbagUse(s *gateway.Session, st *store.Store, role *store.Role, n int64, reply func(int, string) error) error {
-	mu := adminModuleMutex(st, retModule)
-	mu.Lock()
-	defer mu.Unlock()
-	c, err := retLoad(st, role, s.Now())
-	if err != nil {
-		return err
-	}
-	switch {
-	case !c.open:
-		return reply(0, "活动未开启")
-	case n <= 0 || n > maxUseAtOnce:
-		return reply(0, "使用数量不正确")
-	}
-	item := retNum("red_item_id")
-	if err := st.Exchange(role.RID, map[int64]int64{}, map[int64]int64{item: n}, map[int64]int64{}, map[int64]int64{}); err != nil {
-		if err == store.ErrConflict {
-			return reply(0, "物品数量不足")
+	return retForRole(s, st, role, func(c *retCtx) error {
+		respond := func(code int, msg string) error {
+			c.replies = append(c.replies, func() error { return reply(code, msg) })
+			return nil
 		}
-		return err
-	}
-	face := int64(c.role.FaceID)
-	if face == 0 {
-		face = store.DefaultFaceID
-	}
-	for i := int64(0); i < n; i++ {
-		c.w.NextID++
-		c.w.Packets = append(c.w.Packets, retPacket{ID: c.w.NextID, Name: c.role.Name, Face: face, Sent: c.now.Unix(), Left: retPair("red_item_value")[1]})
-	}
-	// packets past their time are dropped after a week: the list shows only the live ones
-	keep := c.w.Packets[:0]
-	for _, p := range c.w.Packets {
-		if p.Sent+7*24*3600 > c.now.Unix() {
-			keep = append(keep, p)
+		switch {
+		case !c.open:
+			return respond(0, "活动未开启")
+		case n <= 0 || n > maxUseAtOnce:
+			return respond(0, "使用数量不正确")
 		}
-	}
-	c.w.Packets = keep
-	if err := retSave(st, c); err != nil {
-		return err
-	}
-	if err := reply(1, "使用成功"); err != nil {
-		return err
-	}
-	if err := sendBackpack(s, st); err != nil {
-		return err
-	}
-	return s.Send(27912, retRedbagMsg(c))
+		item := retNum("red_item_id")
+		if err := c.tx.Exchange(role.RID, map[int64]int64{}, map[int64]int64{item: n}, map[int64]int64{}, map[int64]int64{}); err != nil {
+			if err == store.ErrConflict {
+				respond(0, "物品数量不足")
+				return errReturnCost
+			}
+			return err
+		}
+		face := int64(c.role.FaceID)
+		if face == 0 {
+			face = store.DefaultFaceID
+		}
+		for i := int64(0); i < n; i++ {
+			c.w.NextID++
+			c.w.Packets = append(c.w.Packets, retPacket{ID: c.w.NextID, Name: c.role.Name, Face: face, Sent: c.now.Unix(), Left: retPair("red_item_value")[1]})
+		}
+		// packets past their time are dropped after a week: the list shows only the live ones
+		keep := c.w.Packets[:0]
+		for _, p := range c.w.Packets {
+			if p.Sent+7*24*3600 > c.now.Unix() {
+				keep = append(keep, p)
+			}
+		}
+		c.w.Packets = keep
+		respond(1, "使用成功")
+		c.replies = append(c.replies, func() error { return sendBackpack(s, st) })
+		return c.send(27912, retRedbagMsg(c))
+	})
 }
 
 // RegisterReturnAction registers the return action (27900~27915). The operator opens the activity with camp_id 101 in the schedule;
@@ -430,12 +495,12 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 			if c.returning && !c.d.Gift {
 				flag = 0
 			}
-			return s.Send(27900, proto.Message{"flag": flag, "endtime": c.until})
+			return c.send(27900, proto.Message{"flag": flag, "endtime": c.until})
 		})
 	})
 	r.Handle(27901, func(s *gateway.Session, _ proto.Message) error {
 		return retWith(s, st, func(c *retCtx) error {
-			refuse := func(msg string) error { return s.Send(27901, proto.Message{"code": 0, "msg": msg}) }
+			refuse := func(msg string) error { return c.send(27901, proto.Message{"code": 0, "msg": msg}) }
 			switch {
 			case !c.returning:
 				return refuse("你不是回归玩家")
@@ -443,21 +508,19 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 				return refuse("已经领取过了")
 			}
 			c.d.Gift = true
-			if err := retGain(s, st, c.role.RID, retCfg.Gift); err != nil {
+			if err := c.gain(retCfg.Gift); err != nil {
 				return err
 			}
-			if err := s.Send(27901, proto.Message{"code": 1, "msg": "领取成功"}); err != nil {
-				return err
-			}
-			return s.Send(27900, proto.Message{"flag": 1, "endtime": c.until})
+			c.send(27901, proto.Message{"code": 1, "msg": "领取成功"})
+			return c.send(27900, proto.Message{"flag": 1, "endtime": c.until})
 		})
 	})
 	r.Handle(27902, func(s *gateway.Session, _ proto.Message) error {
 		return retWith(s, st, func(c *retCtx) error {
 			if !c.returning {
-				return s.Send(27902, proto.Message{"period": 0, "open_day": 0, "is_open": 0}) // as the original server answers one who did not come back
+				return c.send(27902, proto.Message{"period": 0, "open_day": 0, "is_open": 0}) // as the original server answers one who did not come back
 			}
-			return s.Send(27902, proto.Message{"period": 1, "open_day": c.openDay, "is_open": 1})
+			return c.send(27902, proto.Message{"period": 1, "open_day": c.openDay, "is_open": 1})
 		})
 	})
 
@@ -487,14 +550,14 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 	r.Handle(27903, func(s *gateway.Session, _ proto.Message) error {
 		return retWith(s, st, func(c *retCtx) error {
 			if !c.returning {
-				return s.Send(27903, proto.Message{"endtime": 0, "starttime": 0, "draw_time": 0, "limit_draw_time": len(retCfg.Summon), "free_time": 0, "award_list": []proto.Message{}})
+				return c.send(27903, proto.Message{"endtime": 0, "starttime": 0, "draw_time": 0, "limit_draw_time": len(retCfg.Summon), "free_time": 0, "award_list": []proto.Message{}})
 			}
-			return s.Send(27903, page(c))
+			return c.send(27903, page(c))
 		})
 	})
 	r.Handle(27904, func(s *gateway.Session, req proto.Message) error {
 		return retWith(s, st, func(c *retCtx) error {
-			refuse := func(msg string) error { return s.Send(27904, proto.Message{"code": 0, "msg": msg}) }
+			refuse := func(msg string) error { return c.send(27904, proto.Message{"code": 0, "msg": msg}) }
 			typ := req.Int("type")
 			times := int64(1)
 			if typ == 3 {
@@ -517,7 +580,10 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 				need = 0
 			}
 			if need > 0 {
-				ticket, _ := st.RoleItems(c.role.RID)
+				ticket, err := c.tx.RoleItems(c.role.RID)
+				if err != nil {
+					return err
+				}
 				have := ticket[cost[0]]
 				use := min(have, need)
 				if use > 0 {
@@ -531,9 +597,10 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 					spendAssets[value[0]] = short * value[1]
 				}
 			}
-			if err := st.Exchange(c.role.RID, spendAssets, spendItems, map[int64]int64{}, map[int64]int64{}); err != nil {
+			if err := c.tx.Exchange(c.role.RID, spendAssets, spendItems, map[int64]int64{}, map[int64]int64{}); err != nil {
 				if err == store.ErrConflict {
-					return refuse("钻石不足")
+					refuse("钻石不足")
+					return errReturnCost
 				}
 				return err
 			}
@@ -546,13 +613,11 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 				c.d.Drawn = append(c.d.Drawn, e.ID)
 				prize = append(prize, e.Rewards...)
 			}
-			if err := retGain(s, st, c.role.RID, prize); err != nil {
+			if err := c.gain(prize); err != nil {
 				return err
 			}
-			if err := s.Send(27904, proto.Message{"code": 1, "msg": "祈愿成功"}); err != nil {
-				return err
-			}
-			return s.Send(27903, page(c))
+			c.send(27904, proto.Message{"code": 1, "msg": "祈愿成功"})
+			return c.send(27903, page(c))
 		})
 	})
 
@@ -565,13 +630,13 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 					list = append(list, retTaskMsg(c, t))
 				}
 			}
-			return s.Send(27905, proto.Message{"quest_list": list, "endtime": c.until, "period": 1})
+			return c.send(27905, proto.Message{"quest_list": list, "endtime": c.until, "period": 1})
 		})
 	})
 	r.Handle(27907, func(s *gateway.Session, req proto.Message) error {
 		return retWith(s, st, func(c *retCtx) error {
 			id := req.Int("id")
-			refuse := func(msg string) error { return s.Send(27907, proto.Message{"code": 0, "msg": msg, "id": id}) }
+			refuse := func(msg string) error { return c.send(27907, proto.Message{"code": 0, "msg": msg, "id": id}) }
 			if !c.returning {
 				return refuse("你不是回归玩家")
 			}
@@ -586,10 +651,10 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 					return refuse("任务未完成")
 				}
 				c.d.Claimed = append(c.d.Claimed, id)
-				if err := retGain(s, st, c.role.RID, t.Award); err != nil {
+				if err := c.gain(t.Award); err != nil {
 					return err
 				}
-				return s.Send(27907, proto.Message{"code": 1, "msg": "领取成功", "id": id})
+				return c.send(27907, proto.Message{"code": 1, "msg": "领取成功", "id": id})
 			}
 			return refuse("任务不存在")
 		})
@@ -611,13 +676,13 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 					list = append(list, proto.Message{"day": d.Day, "status": status})
 				}
 			}
-			return s.Send(27908, proto.Message{"endtime": c.until, "status_list": list})
+			return c.send(27908, proto.Message{"endtime": c.until, "status_list": list})
 		})
 	})
 	r.Handle(27909, func(s *gateway.Session, req proto.Message) error {
 		return retWith(s, st, func(c *retCtx) error {
 			day := req.Int("day")
-			refuse := func(msg string) error { return s.Send(27909, proto.Message{"code": 0, "msg": msg, "day": day}) }
+			refuse := func(msg string) error { return c.send(27909, proto.Message{"code": 0, "msg": msg, "day": day}) }
 			if !c.returning {
 				return refuse("你不是回归玩家")
 			}
@@ -632,10 +697,10 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 					return refuse("还没到签到时间")
 				}
 				c.d.Signed = append(c.d.Signed, day)
-				if err := retGain(s, st, c.role.RID, d.Rewards); err != nil {
+				if err := c.gain(d.Rewards); err != nil {
 					return err
 				}
-				return s.Send(27909, proto.Message{"code": 1, "msg": "签到成功", "day": day})
+				return c.send(27909, proto.Message{"code": 1, "msg": "签到成功", "day": day})
 			}
 			return refuse("签到日不存在")
 		})
@@ -652,13 +717,13 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 				}
 				list = append(list, proto.Message{"red_packet_id": p.ID, "msg_id": 1, "name": p.Name, "status": c.packetState(p)})
 			}
-			return s.Send(27910, proto.Message{"red_packet_list": list, "get_num": c.d.Got, "max_num": retNum("max_day_get_num")})
+			return c.send(27910, proto.Message{"red_packet_list": list, "get_num": c.d.Got, "max_num": retNum("max_day_get_num")})
 		})
 	})
 	r.Handle(27911, func(s *gateway.Session, req proto.Message) error {
 		return retWith(s, st, func(c *retCtx) error {
 			id := req.Int("red_packet_id")
-			refuse := func(msg string) error { return s.Send(27911, proto.Message{"code": 0, "msg": msg}) }
+			refuse := func(msg string) error { return c.send(27911, proto.Message{"code": 0, "msg": msg}) }
 			if !c.open {
 				return refuse("活动未开启")
 			}
@@ -679,7 +744,7 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 				for _, g := range p.Grabs {
 					grabs = append(grabs, retGrabMsg(g))
 				}
-				return s.Send(27911, proto.Message{"code": 1, "msg": "", "get_red_packet_list": grabs, "red_packet_id": p.ID, "get_num": len(p.Grabs), "max_num": retNum("max_get_num"),
+				return c.send(27911, proto.Message{"code": 1, "msg": "", "get_red_packet_list": grabs, "red_packet_id": p.ID, "get_num": len(p.Grabs), "max_num": retNum("max_get_num"),
 					"end_time": p.Sent + c.packetTTL, "send_name": p.Name, "send_face_id": p.Face, "send_avatar_bid": 0})
 			}
 			state := c.packetState(*p)
@@ -709,13 +774,13 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 			if limit := int(retNum("broadcast_num")); len(c.w.Feed) > limit {
 				c.w.Feed = c.w.Feed[:limit]
 			}
-			if err := retGain(s, st, c.role.RID, [][2]int64{{retPair("red_item_value")[0], share}}); err != nil {
+			if err := c.gain([][2]int64{{retPair("red_item_value")[0], share}}); err != nil {
 				return err
 			}
 			if err := view(); err != nil {
 				return err
 			}
-			return s.Send(27912, retRedbagMsg(c))
+			return c.send(27912, retRedbagMsg(c))
 		})
 	})
 	r.Handle(27913, func(s *gateway.Session, _ proto.Message) error {
@@ -724,7 +789,7 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 			for _, g := range c.w.Feed {
 				list = append(list, retGrabMsg(g))
 			}
-			return s.Send(27913, proto.Message{"get_red_packet_list": list})
+			return c.send(27913, proto.Message{"get_red_packet_list": list})
 		})
 	})
 
@@ -737,12 +802,12 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 		return proto.Message{"endtime": c.until, "get_count": 0, "limit_count": retNum("exchange_item_day_limit_num"), "buy_info": list}
 	}
 	r.Handle(27914, func(s *gateway.Session, _ proto.Message) error {
-		return retWith(s, st, func(c *retCtx) error { return s.Send(27914, shopInfo(c)) })
+		return retWith(s, st, func(c *retCtx) error { return c.send(27914, shopInfo(c)) })
 	})
 	r.Handle(27915, func(s *gateway.Session, req proto.Message) error {
 		return retWith(s, st, func(c *retCtx) error {
 			id := req.Int("id")
-			refuse := func(msg string) error { return s.Send(27915, proto.Message{"code": 0, "msg": msg, "id": id}) }
+			refuse := func(msg string) error { return c.send(27915, proto.Message{"code": 0, "msg": msg, "id": id}) }
 			if !c.open || c.role.Lev < retRedLev {
 				return refuse("暂时不能兑换")
 			}
@@ -762,21 +827,20 @@ func RegisterReturnAction(r *gateway.Router, st *store.Store) {
 					cost = append(cost, sellGain{guildLabel(e[0]), e[1]})
 				}
 				splitGains(cost, 1, spendAssets, spendItems)
-				if err := st.Exchange(c.role.RID, spendAssets, spendItems, map[int64]int64{}, map[int64]int64{}); err != nil {
+				if err := c.tx.Exchange(c.role.RID, spendAssets, spendItems, map[int64]int64{}, map[int64]int64{}); err != nil {
 					if err == store.ErrConflict {
-						return refuse("时光漂流瓶不足")
+						refuse("时光漂流瓶不足")
+						return errReturnCost
 					}
 					return err
 				}
 				c.d.Shop[id]++
 				c.d.ShopDay[id]++
-				if err := retGain(s, st, c.role.RID, row.Award); err != nil {
+				if err := c.gain(row.Award); err != nil {
 					return err
 				}
-				if err := s.Send(27915, proto.Message{"code": 1, "msg": "兑换成功", "id": id}); err != nil {
-					return err
-				}
-				return s.Send(27914, shopInfo(c))
+				c.send(27915, proto.Message{"code": 1, "msg": "兑换成功", "id": id})
+				return c.send(27914, shopInfo(c))
 			}
 			return refuse("商品不存在")
 		})

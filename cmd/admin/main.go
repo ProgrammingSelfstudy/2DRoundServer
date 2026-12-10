@@ -1,11 +1,13 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/base32"
+	"bytes"
 	"flag"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 func main() {
 	cfgPath := flag.String("config", "configs/dev.yaml", "config file")
+	initAdmin := flag.Bool("init-admin", false, "create the first administrator with the password on standard input, then exit")
 	flag.Parse()
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
@@ -31,13 +34,27 @@ func main() {
 		log.Fatal(err)
 	}
 	defer st.Close()
+	if *initAdmin {
+		info, err := os.Stdin.Stat()
+		if err != nil || info.Mode()&os.ModeCharDevice != 0 {
+			log.Fatal("pipe a password from a private prompt or password manager")
+		}
+		if err := initFirstAdmin(st, os.Stdin); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	logOut, closeLog, err := cfg.OpenLog("admin")
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer closeLog()
 	logger := log.New(logOut, "", log.LstdFlags|log.Lmicroseconds)
-	bootstrapAdmin(st, logger)
+	if count, err := st.CountAdmins(); err != nil {
+		log.Fatal(err)
+	} else if count == 0 {
+		logger.Print("no administrator yet; use the local -init-admin command with a private password on standard input")
+	}
 
 	gw := cfg.Admin.GatewayURL
 	if gw == "" && cfg.Gateway.AdminAddr != "" {
@@ -54,29 +71,21 @@ func main() {
 	log.Fatal(srv.ListenAndServe())
 }
 
-// bootstrapAdmin creates the first superadmin when there is none. The generated
-// password is printed once and stored only as a bcrypt hash.
-func bootstrapAdmin(st *store.Store, logger *log.Logger) {
-	n, err := st.CountAdmins()
+// initFirstAdmin accepts an operator-selected password through a private pipe.
+func initFirstAdmin(st *store.Store, input io.Reader) error {
+	b, err := io.ReadAll(io.LimitReader(input, 75))
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	if n > 0 {
-		return
+	pw := bytes.TrimSuffix(bytes.TrimSuffix(b, []byte("\n")), []byte("\r"))
+	if len(pw) < 8 || len(pw) > 72 || bytes.ContainsAny(pw, "\r\n") {
+		return fmt.Errorf("use a single password of 8 to 72 bytes")
 	}
-	var b [10]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		log.Fatal(err)
-	}
-	pw := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:]))
-	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	h, err := bcrypt.GenerateFromPassword(pw, bcrypt.DefaultCost)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	if _, err := st.CreateAdmin("admin", string(h), "superadmin"); err != nil {
-		log.Fatal(err)
-	}
-	logger.Printf("first start: created superadmin %q with password %q. It is shown only now; change it after logging in.", "admin", pw)
+	return st.InitializeFirstAdmin(string(h))
 }
 
 // autoBackup makes a database backup when the newest one is older than every (also right

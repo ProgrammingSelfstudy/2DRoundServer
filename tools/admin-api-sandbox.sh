@@ -11,6 +11,7 @@ with socket.socket() as s:
 PY
 sandbox_dir="$(mktemp -d "${TMPDIR:-/tmp}/2dround-admin.XXXXXX")"
 printf '2dround-admin-sandbox\n' > "$sandbox_dir/.admin-ui-sandbox"
+umask 077
 admin_pid=""
 cleanup() {
   if [[ -n "$admin_pid" ]]; then
@@ -39,6 +40,11 @@ if [[ "${ADMIN_SANDBOX_FIXTURES:-0}" == "1" ]]; then
 fi
 printf 'Building isolated admin API; temporary database: %s/admin.db\n' "$sandbox_dir"
 go build -o "$sandbox_dir/admin" ./cmd/admin
+if [[ "${ADMIN_SANDBOX_FIXTURES:-0}" != "1" ]]; then
+  python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > "$sandbox_dir/admin-password"
+  "$sandbox_dir/admin" -config "$sandbox_dir/config.yaml" -init-admin < "$sandbox_dir/admin-password"
+  printf 'Disposable admin password file (0600): %s/admin-password\n' "$sandbox_dir"
+fi
 printf 'Disposable API and embedded Vue UI: http://127.0.0.1:%s/ (Ctrl-C stops and deletes sandbox)\n' "$port"
 "$sandbox_dir/admin" -config "$sandbox_dir/config.yaml" &
 admin_pid=$!

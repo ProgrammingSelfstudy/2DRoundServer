@@ -84,6 +84,11 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
 		return err
 	}
+	// Two pre-release builds installed the same receipt schema under older filenames.
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO schema_migrations(name, applied_at)
+		SELECT '086_order_access.sql', applied_at FROM schema_migrations WHERE name IN ('081_order_access.sql','083_order_access.sql')`); err != nil {
+		return err
+	}
 	entries, err := migrationFS.ReadDir("migrations")
 	if err != nil {
 		return err

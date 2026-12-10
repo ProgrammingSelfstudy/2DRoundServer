@@ -306,15 +306,19 @@ func TestServerCloseDropsSessions(t *testing.T) {
 
 func TestHub(t *testing.T) {
 	h := NewHub()
-	a, b := &Session{}, &Session{}
-	if prev := h.Register(1, a); prev != nil {
+	a := &Session{account: &store.Account{ID: 7}}
+	b := &Session{account: &store.Account{ID: 7, SessionRevision: 1}}
+	if prev, err := h.Register(1, a); err != nil || prev != nil {
 		t.Fatal("first register has no previous")
 	}
-	if prev := h.Register(1, a); prev != nil {
+	if prev, err := h.Register(1, a); err != nil || prev != nil {
 		t.Fatal("re-registering the same session is not a kick")
 	}
-	if prev := h.Register(1, b); prev != a {
+	if prev, err := h.Register(1, b); err != nil || prev != a {
 		t.Fatal("second session should replace the first")
+	}
+	if prev, err := h.Register(1, a); err != ErrClose || prev != nil || h.Online(1) != b {
+		t.Fatal("a delayed old session displaced the fresh login")
 	}
 	h.Unregister(1, a) // stale session must not remove the new binding
 	if h.Online(1) != b || h.Count() != 1 {

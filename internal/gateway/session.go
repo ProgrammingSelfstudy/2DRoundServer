@@ -57,6 +57,17 @@ func (s *Session) SetAccount(a *store.Account) {
 }
 func (s *Session) SetRole(r *store.Role) { s.mu.Lock(); s.role = r; s.mu.Unlock() }
 
+// LeaveRole releases the old route and records its logout before an in-place role switch.
+func (s *Session) LeaveRole() {
+	if role := s.Role(); role != nil {
+		s.srv.Hub.Unregister(role.RID, s)
+		if s.srv.OnDisconnect != nil {
+			s.srv.OnDisconnect(s)
+		}
+		s.SetRole(nil)
+	}
+}
+
 type pendingWrite struct {
 	frame  []byte
 	result chan error

@@ -6,8 +6,13 @@ Errors are `{"error": "..."}` with the status in the table below.
 
 Run: `go run ./cmd/admin -config configs/dev.yaml`. `admin.jwt_secret` must be a
 private random string of at least 32 characters (the service refuses to start
-otherwise). On the first start, when there is no admin yet, a superadmin `admin` is
-created and its random password is printed once.
+otherwise). Initialize the first administrator with a private pipe on the server. For local development with Bash or Zsh, run:
+```sh
+read -rs admin_password
+printf '%s' "$admin_password" | go run ./cmd/admin -config configs/dev.yaml -init-admin
+unset admin_password
+```
+The initializer works only on a database with no administrators. Production installation uses a masked systemd prompt in the deployment guide.
 
 ## Roles
 
@@ -33,7 +38,7 @@ demoting or disabling an admin, or changing their password, takes effect at once
 | `GET/POST /api/admins`, `PATCH /api/admins/{id}` | manage | PATCH takes `role`, `status`, `password`; you cannot lower yourself and one active superadmin always remains |
 | `GET/POST /api/servers`, `PUT/DELETE /api/servers/{srv_id}` | read / manage | `srv_id` like `symlf_1`; delete is refused (409) while the server has roles |
 | `GET /api/accounts?q=&limit=&offset=` | read | search by name or id; includes `role_count` |
-| `POST /api/accounts/{id}/ban` `{reason}`, `.../unban` | write | ban also revokes game tokens and kicks the account's online roles |
+| `POST /api/accounts/{id}/ban` `{reason}`, `.../unban` | write | ban revokes game tokens and disconnects every authenticated session, including role selection. Returns `{ok, connections_kicked}` on confirmation, or 502 if the ban was stored and the gateway did not confirm. Submit `{retry_disconnect:true}` to retry a banned account without changing its status or reason. An active account returns 409 on retry. |
 | `GET /api/roles?q=&srv_id=` | read | search by role name, account or id |
 | `GET /api/roles/{id}` | read | one role with its owner `account`, `online` (`null` + `online_error` when the gateway is down), `banned`, `assets` (`label`, `name`, `val`) and `items` (`base_id`, `name`, `num`, `listed`: whether the game's backpack shows it; equipment is in the ledger but not listed) |
 | `GET /api/modules` | read | all 108 runtime registrations (role/global): key, title, window, scope, has_view, has_rank, editable, resets |
@@ -119,16 +124,20 @@ is still stored and `push_error` says why.
 
 ## Payments (top-up by QR code)
 
-There is no payment provider. The player taps a top-up in the game; the phone's browser opens the payment page of the login
-service (`/pay/order/<no>`), which shows the amount, the order number and the QR codes set here. The player pays; the
-operator checks the money arrived and confirms the order, which delivers the product (diamonds, VIP experience) and tells the
-role if it is online. Everything that moves money needs the `manage` role.
+The game opens a private link to the login service at `/pay/order/<no>#proof=<grant>`. The browser removes the fragment from its
+address bar and submits the credential to view the amount and payment QR codes. The credential is scoped to one order and
+expires after 24 hours. Players can recover a legacy or expired link by verifying the original game account, either on the
+payment page or in the game's recharge view. Recovery invalidates the previous credential.
+The operator verifies receipt of payment and confirms the order. Confirmation delivers the product and notifies an online
+role. Everything that moves money needs the `manage` role.
 
 - `GET /api/pay/config` (read) -> `{qr_wechat, qr_alipay, notice}`; the QR codes are data URLs. `PUT /api/pay/config` (manage)
   `{key, value}` with key `qr_wechat`, `qr_alipay` (a png, jpeg or webp data URL of up to 600 KiB) or `notice` (300 characters);
   an empty value removes it.
 - `GET /api/pay/products` (read) the products that can be paid for now. `GET /api/pay/orders?status=0|1|2&limit=` (read): 0
   waiting, 1 paid, 2 cancelled; each row has `product` and `role`.
+- `GET /api/pay/orders/{no}/proof` (read) returns the current screenshot as an `image` data URL and up to eight
+  `replacements`, newest first. Each replacement records its time and SHA-256 hashes of the old and new images.
 - `POST /api/pay/orders/{no}/confirm` (manage) `{note}` -> `{ok, order, refreshed?, push_error?}`; 409 when the order is not
   waiting any more (a second confirm cannot deliver twice). `POST /api/pay/orders/{no}/cancel` (manage) `{note}`.
 - `POST /api/pay/orders` (manage) `{rid, charge_id, confirm?, note?}` makes an order by hand (the player paid outside the

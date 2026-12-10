@@ -97,6 +97,7 @@
         {{ proofOrder.role || proofOrder.rid }}（{{ proofOrder.rid }}）· {{ proofOrder.product }} ·
         {{ yuanText(proofOrder.amount_cents) }} · 上传于 {{ formatTime(proofOrder.proof_at || 0) }}。截图由玩家自行上传，请以实际收款记录为准。
       </p>
+      <p v-if="proofReplacements.length" class="hint">最近一次替换于 {{ formatTime(proofReplacements[0].replaced_at) }}，已保留 {{ proofReplacements.length }} 条替换记录。</p>
       <el-alert v-if="proofError" :title="proofError" type="error" :closable="false" />
       <img v-if="proofImage" :src="proofImage" alt="付款截图" class="proof-image" />
       <p v-else-if="!proofError" class="hint">加载中…</p>
@@ -129,6 +130,7 @@ const error = ref("");
 const proofOpen = ref(false);
 const proofOrder = ref<Order>();
 const proofImage = ref("");
+const proofReplacements = ref<{ replaced_at: number }[]>([]);
 const proofError = ref("");
 const result = ref<{ type: "success" | "warning"; message: string }>();
 let active = true;
@@ -179,14 +181,18 @@ async function act(order: Order, action: "confirm" | "cancel") {
 async function showProof(order: Order) {
   proofOrder.value = order;
   proofImage.value = "";
+  proofReplacements.value = [];
   proofError.value = "";
   proofOpen.value = true;
   try {
-    const data = await api<{ image: string }>(`/pay/orders/${encodeURIComponent(order.order_no)}/proof`);
+    const data = await api<{ image: string; replacements?: { replaced_at: number }[] }>(`/pay/orders/${encodeURIComponent(order.order_no)}/proof`);
     if (!isSafeImage(data.image)) throw Error("截图格式不受支持");
-    if (active && proofOrder.value === order) proofImage.value = data.image;
+    if (active && proofOrder.value?.order_no === order.order_no) {
+      proofImage.value = data.image;
+      proofReplacements.value = data.replacements || [];
+    }
   } catch (e) {
-    if (active && proofOrder.value === order) proofError.value = errorMessage(e);
+    if (active && proofOrder.value?.order_no === order.order_no) proofError.value = errorMessage(e);
   }
 }
 async function reviewOrder() {

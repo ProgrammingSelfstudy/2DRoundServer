@@ -6,7 +6,7 @@
     paged
     :page="page"
     :total="total"
-    hint="这是玩家登录账号；后台人员请到管理员页管理。封禁使账号登录凭证失效，服务端同时尝试踢出名下角色。当前接口不返回踢线结果。"
+    hint="封禁会撤销登录凭证，各网关也会自动关闭旧连接，包括正在选角的玩家。"
     @refresh="loadRows"
     @page="changePage"
     ><template #filters
@@ -27,6 +27,7 @@
           :type="row.status === 1 ? 'danger' : 'primary'"
           @click="operate(row)"
           >{{ row.status === 1 ? "封禁" : "解封" }}</el-button
+        ><el-button v-if="row.status === 0 && auth.hasPermission('write')" :disabled="busy" @click="ban(row)">重试下线</el-button
         ></template
       ></RecordTable
     ><el-dialog :model-value="!!detail" title="账号详情" @close="detail = undefined"
@@ -42,7 +43,7 @@
       :close-on-press-escape="!busy"
       :show-close="!busy"
       ><p>封禁 {{ selected?.account }}，名下角色会尝试踢线。</p>
-      <el-form :disabled="busy" @submit.prevent="ban"
+      <el-form :disabled="busy" @submit.prevent="ban()"
         ><el-form-item label="原因"
           ><el-input
             v-model="reason"
@@ -51,7 +52,7 @@
             aria-label="封禁原因"
             placeholder="玩家不可见，可留空" /></el-form-item
         ><el-button @click="dialog = false">取消</el-button
-        ><el-button type="danger" :loading="busy" @click="ban">确认封禁</el-button></el-form
+        ><el-button type="danger" :loading="busy" @click="ban()">确认封禁</el-button></el-form
       ></el-dialog
     ></CollectionPage
   >
@@ -64,7 +65,7 @@ import { api } from "@/auth/runtime";
 import { useAuthStore } from "@/stores/modules/auth";
 import { useCommand } from "@/composables/useCommand";
 import { useCollection } from "@/composables/useCollection";
-import { banReason, type Account } from "@/domain/management";
+import { banFeedback, banReason, type Account, type BanReply } from "@/domain/management";
 import { formatTime } from "@/utils/admin";
 import CollectionPage from "@/components/Admin/CollectionPage.vue";
 import RecordTable, { type Column } from "@/components/Admin/RecordTable.vue";
@@ -111,14 +112,18 @@ async function operate(a: Account) {
     void loadRows();
   }
 }
-async function ban() {
-  if (!selected.value) return;
-  const r = await execute(() => api(`/accounts/${selected.value!.id}/ban`, { method: "POST", body: banReason(reason.value) }));
-  if (r) {
+async function ban(retryAccount?: Account) {
+  const account = retryAccount ?? selected.value;
+  if (!account) return;
+  const result = await execute(() => api<BanReply>(`/accounts/${account.id}/ban`, {
+    method: "POST",
+    body: retryAccount ? { retry_disconnect: true } : banReason(reason.value)
+  }));
+  if (result) {
     dialog.value = false;
-    ElMessage.success("账号已封禁；踢线结果请另行核对");
-    void loadRows();
+    ElMessage(banFeedback(result));
   }
+  await loadRows();
 }
 onMounted(loadRows);
 </script>

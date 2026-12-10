@@ -8,6 +8,7 @@ import {
   adminPayload,
   ownPassword,
   banReason,
+  banFeedback,
   ticketAnswer,
   redeemPayload,
   noticePayload,
@@ -46,6 +47,13 @@ test("admin creation validates names and roles and never mixes game account fiel
   assert.deepEqual(Object.keys(adminPayload("admin.1", "12345678", "viewer")), ["username", "password", "role"]);
   for (const name of ["ab", "abc汉", "a b", "x".repeat(33)]) assert.throws(() => adminPayload(name, "12345678", "operator"));
   assert.throws(() => adminPayload("okay", "12345678", "root" as any));
+});
+test("ban feedback reports the saved ban and distinguishes confirmed and incomplete kicks", () => {
+  const ok = { roles_kicked: 2, roles_kick_unconfirmed: 0, role_list_complete: true };
+  assert.equal(banFeedback(ok).type, "success");
+  assert.match(banFeedback(ok).message, /确认下线 2 个角色/);
+  assert.match(banFeedback({ ...ok, roles_kick_unconfirmed: 1 }).message, /已封禁.*1 个角色未获确认.*重试下线/);
+  assert.equal(banFeedback({ ...ok, role_list_complete: false }).type, "warning");
 });
 test("account reasons and ticket replies use Unicode character counts and preserve content", () => {
   assert.deepEqual(banReason(""), { reason: "" });

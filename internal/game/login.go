@@ -125,6 +125,9 @@ func (l *Login) roleList(s *gateway.Session, req proto.Message) error {
 		l.Log.Printf("1164: client asked for %q, this gateway serves %q", want, l.SrvID)
 	}
 	s.SetAccount(acc)
+	if err := l.verifySession(s); err != nil {
+		return err
+	}
 	l.Store.TouchAccountLogin(acc.ID)
 	l.Store.RecordEvent("login", 0, acc.ID, 0)
 	roles, err := l.Store.RolesByAccount(acc.ID, l.SrvID)
@@ -172,30 +175,45 @@ func (l *Login) createRole(s *gateway.Session, req proto.Message) error {
 	if name != "" && !validName(name) {
 		return fail("角色名不合法")
 	}
-	existing, err := l.Store.RolesByAccount(acc.ID, l.SrvID)
-	if err != nil {
-		return err
-	}
-	if l.MaxRoles > 0 && len(existing) >= l.MaxRoles {
-		return fail("角色数量已达上限")
-	}
 	if _, err := advanceDaysRank(l.Store, l.SrvID, s.Now()); err != nil {
 		return err
 	}
-	// face_id is not part of the create request, so it starts at 0.
 	var role *store.Role
-	if name == "" && l.OriginalOnboarding && acc.Platform == store.PlatformH5 {
-		role, err = l.Store.CreateOnboardingRole(acc.ID, l.SrvID, "玩家", int(req.Int("sex")), int(req.Int("career")), 0)
-	} else if name == "" {
-		role, err = l.Store.CreateRoleAutoName(acc.ID, l.SrvID, "玩家", int(req.Int("sex")), int(req.Int("career")), 0)
-	} else {
-		role, err = l.Store.CreateRole(acc.ID, l.SrvID, name, int(req.Int("sex")), int(req.Int("career")), 0)
-	}
+	var atLimit bool
+	// Serialize the session revision and role limit checks with the role insert and concurrent bans.
+	err := l.Store.AdminTransaction(func(tx *store.Store) error {
+		current, err := tx.SessionCurrent(acc)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return gateway.ErrClose
+		}
+		roles, err := tx.RolesByAccount(acc.ID, l.SrvID)
+		if err != nil {
+			return err
+		}
+		if l.MaxRoles > 0 && len(roles) >= l.MaxRoles {
+			atLimit = true
+			return nil
+		}
+		if name == "" && l.OriginalOnboarding && acc.Platform == store.PlatformH5 {
+			role, err = tx.CreateOnboardingRole(acc.ID, l.SrvID, "玩家", int(req.Int("sex")), int(req.Int("career")), 0)
+		} else if name == "" {
+			role, err = tx.CreateRoleAutoName(acc.ID, l.SrvID, "玩家", int(req.Int("sex")), int(req.Int("career")), 0)
+		} else {
+			role, err = tx.CreateRole(acc.ID, l.SrvID, name, int(req.Int("sex")), int(req.Int("career")), 0)
+		}
+		return err
+	})
 	if errors.Is(err, store.ErrConflict) {
 		return fail("角色名已被使用")
 	}
 	if err != nil {
 		return err
+	}
+	if atLimit {
+		return fail("角色数量已达上限")
 	}
 	growCreated(l.Store, role.RID, s.Now().Unix())
 	return s.Send(10191, proto.Message{
@@ -225,7 +243,14 @@ func (l *Login) enter(s *gateway.Session, req proto.Message, cmd uint16) error {
 	if role.Status != 1 {
 		return fail(codeFail, "角色已被封禁")
 	}
-	if prev := l.Hub.Register(role.RID, s); prev != nil {
+	if old := s.Role(); old != nil && old.RID != role.RID {
+		s.LeaveRole()
+	}
+	prev, err := l.Hub.Register(role.RID, s)
+	if err != nil {
+		return err
+	}
+	if prev != nil {
 		// 10310 is the server-initiated "you were disconnected" message.
 		prev.Send(10310, proto.Message{"is_show": 1, "msg": "账号在别处登录"})
 		prev.Close()

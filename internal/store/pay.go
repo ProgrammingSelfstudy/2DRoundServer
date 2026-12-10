@@ -1,7 +1,11 @@
 package store
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 )
@@ -66,6 +70,52 @@ func (s *Store) CreatePayOrderWithLimit(o PayOrder, limit int) (*PayOrder, error
 	o.ID, err = res.LastInsertId()
 	o.Status = PayWaiting
 	return &o, err
+}
+
+const orderAccessTTL = 24 * 60 * 60
+
+// RenewOrderAccess issues a new capability after the owner has independently authenticated.
+func (s *Store) RenewOrderAccess(no string, owner int64) (string, error) {
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return "", err
+	}
+	token := base64.RawURLEncoding.EncodeToString(secret[:])
+	digest := sha256.Sum256([]byte(token))
+	result, err := s.db.Exec(`UPDATE pay_orders SET access_hash=?, access_until=? WHERE order_no=?
+ AND EXISTS (SELECT 1 FROM roles r JOIN accounts a ON a.id=r.account_id WHERE r.rid=pay_orders.rid AND a.id=? AND a.status=1 AND r.status=1)`, digest[:], s.unix()+orderAccessTTL, no, owner)
+	if err != nil {
+		return "", err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return "", err
+	} else if n != 1 {
+		return "", ErrNotFound
+	}
+	return token, nil
+}
+
+// ProofOrderNumber derives the upstream order number from the original checkout grant.
+func ProofOrderNumber(grant string) string {
+	digest := sha256.Sum256([]byte(grant))
+	return "P" + base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+func (s *Store) OrderAccess(no, token string) (*PayOrder, error) {
+	if no == "" || token == "" || len(token) > 128 {
+		return nil, ErrNotFound
+	}
+	digest := sha256.Sum256([]byte(token))
+	// Orders created by the upstream checkout encode the SHA-256 digest in their
+	// order number. A recovered order uses its replacement hash exclusively.
+	legacyNo := ""
+	if len(token) == 43 {
+		legacyNo = ProofOrderNumber(token)
+	}
+	now := s.unix()
+	return scanPay(s.db.QueryRow(`SELECT `+payCols+` FROM pay_orders WHERE order_no=?
+ AND ((access_hash=? AND access_until>?) OR (access_hash IS NULL AND order_no=? AND created_at>?))
+ AND EXISTS (SELECT 1 FROM roles r JOIN accounts a ON a.id=r.account_id WHERE r.rid=pay_orders.rid AND a.status=1 AND r.status=1)`, no, digest[:], now, legacyNo, now-orderAccessTTL))
 }
 
 func (s *Store) PayOfferStatus(rid, offerID int64) (int, error) {
@@ -279,40 +329,81 @@ func itoa(n int64) string {
 	return string(b)
 }
 
-// SetPayProof keeps the payment screenshot of a waiting order (a new one replaces the old). ErrConflict when the order is not
-// waiting, ErrNotFound when there is no such order.
-func (s *Store) SetPayProof(no, mime string, data []byte) error {
-	tx, err := s.db.Begin()
-	if err != nil {
+// PayProofAccess contains the order grant or the independently authenticated owner's ID.
+type PayProofAccess struct {
+	Grant   string
+	OwnerID int64
+}
+
+// SetPayProof authorizes the order and records a waiting order's screenshot in one transaction.
+func (s *Store) SetPayProof(no string, auth PayProofAccess, mime string, data []byte) error {
+	return s.AdminTransaction(func(tx *Store) error {
+		var o *PayOrder
+		var err error
+		if auth.Grant != "" {
+			o, err = tx.OrderAccess(no, auth.Grant)
+		} else {
+			o, err = scanPay(tx.db.QueryRow(`SELECT `+payCols+` FROM pay_orders WHERE order_no=?
+ AND EXISTS (SELECT 1 FROM roles r JOIN accounts a ON a.id=r.account_id
+ WHERE r.rid=pay_orders.rid AND a.id=? AND a.status=1 AND r.status=1)`, no, auth.OwnerID))
+		}
+		if errors.Is(err, ErrNotFound) {
+			return ErrPaymentAuthorization
+		}
+		if err != nil {
+			return err
+		}
+		if o.Status != PayWaiting {
+			return ErrConflict
+		}
+		if o.ProofAt != 0 {
+			var old []byte
+			if err := tx.db.QueryRow(`SELECT data FROM pay_proofs WHERE order_no=?`, no).Scan(&old); err != nil {
+				return err
+			}
+			before, after := sha256.Sum256(old), sha256.Sum256(data)
+			if before != after {
+				if _, err := tx.db.Exec(`INSERT INTO pay_proof_replacements(order_no,replaced_at,old_sha256,new_sha256) VALUES(?,?,?,?)`, no, s.unix(), hex.EncodeToString(before[:]), hex.EncodeToString(after[:])); err != nil {
+					return err
+				}
+				if _, err := tx.db.Exec(`DELETE FROM pay_proof_replacements WHERE id IN (SELECT id FROM pay_proof_replacements WHERE order_no=? ORDER BY id DESC LIMIT -1 OFFSET 8)`, no); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err = tx.db.Exec(`INSERT INTO pay_proofs(order_no,mime,data) VALUES(?,?,?) ON CONFLICT(order_no) DO UPDATE SET mime=excluded.mime,data=excluded.data`, no, mime, data); err != nil {
+			return err
+		}
+		_, err = tx.db.Exec(`UPDATE pay_orders SET proof_at=? WHERE order_no=?`, s.unix(), no)
 		return err
-	}
-	defer tx.Rollback()
-	var status int
-	var ownerActive bool
-	err = tx.QueryRow(`SELECT o.status, EXISTS (
-		SELECT 1 FROM roles r JOIN accounts a ON a.id=r.account_id
-		WHERE r.rid=o.rid AND r.status=1 AND a.status=1
-	) FROM pay_orders o WHERE o.order_no=?`, no).Scan(&status, &ownerActive)
-	if err != nil {
-		return wrapNoRows(err)
-	}
-	if !ownerActive {
-		return ErrPaymentAuthorization
-	}
-	if status != PayWaiting {
-		return ErrConflict
-	}
-	if _, err := tx.Exec(`INSERT INTO pay_proofs(order_no,mime,data) VALUES(?,?,?) ON CONFLICT(order_no) DO UPDATE SET mime=excluded.mime,data=excluded.data`, no, mime, data); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE pay_orders SET proof_at=? WHERE order_no=?`, s.unix(), no); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 // PayProof returns the screenshot of an order; ErrNotFound when none was uploaded.
 func (s *Store) PayProof(no string) (mime string, data []byte, err error) {
 	err = s.db.QueryRow(`SELECT mime,data FROM pay_proofs WHERE order_no=?`, no).Scan(&mime, &data)
 	return mime, data, wrapNoRows(err)
+}
+
+type PayProofReplacement struct {
+	ReplacedAt int64  `json:"replaced_at"`
+	OldSHA256  string `json:"old_sha256"`
+	NewSHA256  string `json:"new_sha256"`
+}
+
+func (s *Store) PayProofReplacements(no string) ([]PayProofReplacement, error) {
+	rows, err := s.db.Query(`SELECT replaced_at,old_sha256,new_sha256 FROM pay_proof_replacements WHERE order_no=? ORDER BY id DESC LIMIT 8`, no)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	history := make([]PayProofReplacement, 0)
+	for rows.Next() {
+		var item PayProofReplacement
+		if err := rows.Scan(&item.ReplacedAt, &item.OldSHA256, &item.NewSHA256); err != nil {
+			return nil, err
+		}
+		history = append(history, item)
+	}
+	return history, rows.Err()
 }

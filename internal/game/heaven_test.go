@@ -213,9 +213,13 @@ func TestHeavenDial(t *testing.T) {
 	if r := c.waitFor(25231); r.Int("flag") != 0 {
 		t.Fatalf("progress award early: %v", r)
 	}
-	st := e.heavenState(t, role)
-	st.Dial["1"].Pulls = 45
-	e.st.SaveState(role.RID, heavenModule, st)
+	e.addItems(t, role, map[int64]int64{17210: 20})
+	for range 2 {
+		c.send(25217, proto.Message{"group_id": 1, "times": 10, "recruit_type": 2})
+		if r := c.waitFor(25217); len(r.Arr("rewards")) != 10 {
+			t.Fatalf("ticket pulls toward progress award: %v", r)
+		}
+	}
 	c.send(25231, proto.Message{"group_id": 1, "id": 1})
 	if r := c.waitFor(25231); r.Int("flag") != 1 {
 		t.Fatalf("progress award: %v", r)

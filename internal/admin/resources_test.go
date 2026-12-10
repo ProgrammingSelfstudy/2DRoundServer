@@ -383,3 +383,40 @@ func TestAccountBanAuditCountsConfirmedKicks(t *testing.T) {
 		}
 	}
 }
+
+func TestBanDisconnectRetryKeepsCommittedRevision(t *testing.T) {
+	e := newEnv(t)
+	_, op, _ := e.tokens()
+	e.seedServer("symlf_1")
+	role := e.seedRole("retry", "symlf_1", "重试")
+	path := fmt.Sprintf("/api/accounts/%d/ban", role.AccountID)
+	e.gw.mu.Lock()
+	e.gw.down = true
+	e.gw.mu.Unlock()
+	r := e.do(op, "POST", path, map[string]any{"reason": "test reason"})
+	if r.Status != 200 || r.JSON()["roles_kick_unconfirmed"] != 1.0 {
+		t.Fatalf("partial ban: %d %s", r.Status, r.Body)
+	}
+	before, err := e.st.AccountByID(role.AccountID)
+	if err != nil || before.Status != 0 || before.SessionRevision == 0 {
+		t.Fatalf("ban not committed: %+v %v", before, err)
+	}
+	e.gw.mu.Lock()
+	e.gw.down = false
+	e.gw.mu.Unlock()
+	retry := map[string]any{"retry_disconnect": true}
+	r = e.do(op, "POST", path, retry)
+	if r.Status != 200 || r.JSON()["roles_kicked"] != 1.0 || r.JSON()["roles_kick_unconfirmed"] != 0.0 {
+		t.Fatalf("retry: %d %s", r.Status, r.Body)
+	}
+	after, err := e.st.AccountByID(role.AccountID)
+	if err != nil || after.BanReason != before.BanReason || after.SessionRevision != before.SessionRevision {
+		t.Fatalf("retry changed ban: %+v %v", after, err)
+	}
+	if err := e.st.SetAccountStatus(role.AccountID, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.do(op, "POST", path, retry); r.Status != 409 {
+		t.Fatalf("retry after unban: %d %s", r.Status, r.Body)
+	}
+}

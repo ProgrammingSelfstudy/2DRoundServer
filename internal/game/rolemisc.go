@@ -170,39 +170,34 @@ func RegisterRoleMisc(r *gateway.Router, st *store.Store) {
 	})
 
 	// role models: owning the hero at the model's star (or being at its level) opens it; skin models need the skin
-	modelOpen := func(s *gateway.Session, id int64) (bool, error) {
-		row, ok := looksModels[id]
-		if !ok {
-			return false, nil
-		}
-		role := s.Role()
-		if row.Skin != 0 {
-			skins, err := st.SkinsOf(role.RID, s.Now().Unix())
-			if err != nil {
-				return false, err
-			}
-			for _, k := range skins {
-				if k.ID == row.Skin {
-					return true, nil
-				}
-			}
-			return false, nil
-		}
-		ps, err := st.PartnersOf(role.RID)
+	modelsFor := func(s *gateway.Session) (func(int64) bool, error) {
+		role, err := st.RoleByID(s.Role().RID)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		best := 0
-		for _, p := range ps {
-			if p.BID == row.Partner && p.Star > best {
-				best = p.Star
-			}
-		}
-		fresh, err := st.RoleByID(role.RID)
+		stars, err := st.PartnerStars(role.RID)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		return best >= row.Star && best > 0 && fresh.Lev >= row.Lev, nil
+		skins, err := st.SkinsOf(role.RID, s.Now().Unix())
+		if err != nil {
+			return nil, err
+		}
+		owned := make(map[int64]bool, len(skins))
+		for _, skin := range skins {
+			owned[skin.ID] = true
+		}
+		return func(id int64) bool {
+			row, exists := looksModels[id]
+			if !exists {
+				return false
+			}
+			if row.Skin != 0 {
+				return owned[row.Skin]
+			}
+			best := stars[row.Partner]
+			return best > 0 && best >= row.Star && role.Lev >= row.Lev
+		}, nil
 	}
 	currentModel := func(s *gateway.Session) (int64, error) {
 		cfg, err := st.SettingsOf(s.Role().RID)
@@ -226,11 +221,13 @@ func RegisterRoleMisc(r *gateway.Router, st *store.Store) {
 		if err != nil {
 			return err
 		}
+		open, err := modelsFor(s)
+		if err != nil {
+			return err
+		}
 		list := []proto.Message{}
 		for _, id := range sortedModelIDs() {
-			if open, err := modelOpen(s, id); err != nil {
-				return err
-			} else if open {
+			if open(id) {
 				list = append(list, proto.Message{"id": id})
 			}
 		}
@@ -242,11 +239,11 @@ func RegisterRoleMisc(r *gateway.Router, st *store.Store) {
 			return nil
 		}
 		id := req.Int("id")
-		open, err := modelOpen(s, id)
+		open, err := modelsFor(s)
 		if err != nil {
 			return err
 		}
-		if !open {
+		if !open(id) {
 			return s.Send(10346, proto.Message{"code": 0, "msg": "尚未获得该形象", "id": id})
 		}
 		if err := st.SetLookID(role.RID, id); err != nil {
@@ -259,11 +256,11 @@ func RegisterRoleMisc(r *gateway.Router, st *store.Store) {
 			return nil
 		}
 		id := req.Int("id")
-		open, err := modelOpen(s, id)
+		open, err := modelsFor(s)
 		if err != nil {
 			return err
 		}
-		if !open {
+		if !open(id) {
 			return s.Send(10347, proto.Message{"code": 0, "msg": "未满足激活条件", "id": id})
 		}
 		return s.Send(10347, proto.Message{"code": 1, "msg": "", "id": id}) // every model of the client's table is free

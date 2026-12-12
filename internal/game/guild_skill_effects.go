@@ -60,6 +60,14 @@ func guildCombatBonusOf(p store.Partner) guildCombatBonus {
 }
 
 func (g guildCombatBonus) resistDamage(rule skillRule) int64 {
+	switch rule.school {
+	case "magic":
+		return g.resistMagic
+	case "physical":
+		return g.resistPhysical
+	case "none":
+		return 0
+	}
 	if g.resistMagic != 0 && (strings.Contains(rule.Description, "魔法伤害") || strings.Contains(rule.Description, "法术伤害")) {
 		return g.resistMagic
 	}

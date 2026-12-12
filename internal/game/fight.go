@@ -11,6 +11,7 @@ import (
 
 	"2droundserver/internal/gateway"
 	"2droundserver/internal/proto"
+	"2droundserver/internal/skill"
 	"2droundserver/internal/store"
 )
 
@@ -39,6 +40,7 @@ var skillsJSON []byte
 // percents of the caster's attack; How says which targets (front, random, max_atk,
 // min_hp, all) and N how many; Side 1 targets the enemy, 2 the own side.
 type skillRule struct {
+	school      string // explicit on configured damage; legacy rules use Description
 	Description string `json:"des"`
 	Name        string `json:"name"`
 	Normal      int    `json:"normal"`
@@ -150,6 +152,9 @@ const spiritPos = 41
 
 // fightUnit is one fighter while the script is made.
 type fightUnit struct {
+	defs                                   skill.Snapshot // pinned when constructing the fight
+	career                                 int64
+	nativePos                              bool // monster positions use the original client's right-side offset
 	guild                                  guildCombatBonus
 	pos, speed, hp, maxHP, atk             int64
 	power, breakLev                        int64
@@ -168,16 +173,16 @@ type fightUnit struct {
 
 func (u *fightUnit) loseHP(source *fightUnit, amount int64) {
 	u.hp -= amount
-	u.taken += amount
+	u.taken = addAmount(u.taken, amount)
 	if source != nil && source.ours != u.ours {
-		source.damage += amount
+		source.damage = addAmount(source.damage, amount)
 	}
 }
 
 func (u *fightUnit) gainHP(source *fightUnit, amount int64) {
 	u.hp += amount
 	if source != nil {
-		source.healing += amount
+		source.healing = addAmount(source.healing, amount)
 	}
 }
 
@@ -275,6 +280,11 @@ func skillEffect(sid int64) int64 { return sid/100*1000 + sid%100 }
 // active skill with a damage or heal rule, past its first round and its cooldown,
 // and a heal needs someone hurt.
 func (u *fightUnit) usable(sid int64, round int, hurtAllies bool) bool {
+	if d, ok := u.defs.Lookup(sid); ok {
+		last, used := u.lastCast[sid]
+		cast := d.Cast()
+		return d.Kind() == "active" && round >= max(1, cast.FirstRound) && (!used || round-last > cast.Cooldown)
+	}
 	r, ok := skillTable[sid]
 	if sid/10 == 77030 && !u.kingReady() {
 		return false
@@ -289,7 +299,7 @@ func (u *fightUnit) usable(sid int64, round int, hurtAllies bool) bool {
 	if r.pure() && !r.givesStatus() && !priority {
 		return false // only statuses the script cannot play
 	}
-	if r.Heal > 0 && r.Dmg == 0 && (!hurtAllies || u.atk*r.Heal/100 == 0) && !(sid/100 == 5043 && sid%100 >= 2) {
+	if r.Heal > 0 && r.Dmg == 0 && (!hurtAllies || scaleAmount(u.atk, r.Heal, 100) == 0) && !(sid/100 == 5043 && sid%100 >= 2) {
 		return false // nobody to heal, or a heal of nothing
 	}
 	first := r.FireCD
@@ -306,33 +316,45 @@ func (u *fightUnit) usable(sid int64, round int, hurtAllies bool) bool {
 }
 
 // pickSkill is the skill the unit casts in a round: its first usable active skill,
-// else its normal attack (the unit's first skill when none is marked normal).
+// else its normal attack, or zero when there is no action.
 func (u *fightUnit) pickSkill(round int, hurtAllies bool) int64 {
-	for _, sid := range u.skills {
-		if _, first := initiative.First[sid]; first && u.usable(sid, round, hurtAllies) {
-			return sid
-		}
-		if sid/10 == 77030 && u.kingReady() {
-			return sid
-		}
-	}
-	for _, sid := range u.skills {
-		if u.usable(sid, round, hurtAllies) {
-			return sid
-		}
-	}
-	return u.normalSkill()
+	return u.chooseSkill(round, hurtAllies, nil)
 }
 
-// normalSkill is the unit's normal attack (its first skill when none is marked).
-func (u *fightUnit) normalSkill() int64 {
+// Higher priority wins, and equal priorities keep their skill-slot order.
+func (u *fightUnit) chooseSkill(round int, hurtAllies bool, worth func(skill.SkillDefinition) bool) int64 {
+	var best int64
+	bestPriority := -1
 	for _, sid := range u.skills {
-		if r, ok := skillTable[sid]; ok && r.Normal == 1 {
+		d, defined := u.defs.Lookup(sid)
+		priority, _ := u.castPriority(sid)
+		king := !defined && sid/10 == 77030 && u.kingReady()
+		if king {
+			priority = max(priority, 1)
+		}
+		if priority <= bestPriority || !king && !u.usable(sid, round, hurtAllies) {
+			continue
+		}
+		if defined && worth != nil && !worth(d) {
+			continue
+		}
+		best, bestPriority = sid, priority
+	}
+	if best != 0 {
+		return best
+	}
+	return u.normalSkill(worth)
+}
+
+func (u *fightUnit) normalSkill(worth func(skill.SkillDefinition) bool) int64 {
+	for _, sid := range u.skills {
+		if d, ok := u.defs.Lookup(sid); ok {
+			if d.Kind() == "normal" && (worth == nil || worth(d)) {
+				return sid
+			}
+		} else if skillTable[sid].Normal == 1 {
 			return sid
 		}
-	}
-	if len(u.skills) > 0 {
-		return u.skills[0]
 	}
 	return 0
 }
@@ -435,10 +457,10 @@ func sumPct(u *fightUnit, kind string) int64 {
 
 // atkOf is the unit's attack with its attack-up and attack-down statuses on it.
 func atkOf(u *fightUnit) int64 {
-	atk := u.atk * (100 + sumPct(u, "atk_up")) / 100
+	atk := scaleAmount(u.atk, 100+sumPct(u, "atk_up"), 100)
 	for _, b := range u.buffs {
 		if b.kind == "atk_down" {
-			atk = atk * (100 - b.pct) / 100
+			atk = scaleAmount(atk, 100-b.pct, 100)
 		}
 	}
 	if atk < 1 && u.atk > 0 {
@@ -528,8 +550,12 @@ func buffEntry(action int64, b *activeBuff, target int64, endRound int) proto.Me
 
 // addBuff gives a status to a unit when the chance comes up; it returns the
 // buff_list entry or nil. A status that does not stack only refreshes its rounds.
+func blocksBuff(t *fightUnit, r buffRule) bool {
+	return t.hp <= 0 || r.Negative && (t.hasBid(19851) || t.hasBid(63040) || r.Kind == "stun" && (t.hasBid(78231) || t.hasBid(77741) || t.hasBid(77102) || hasStatusGroup(t, 162)))
+}
+
 func (f *fightSim) addBuff(caster, t *fightUnit, r buffRule) proto.Message {
-	if t.hp <= 0 || r.Negative && (t.hasBid(19851) || t.hasBid(63040) || r.Kind == "stun" && (t.hasBid(78231) || t.hasBid(77741) || t.hasBid(77102) || hasStatusGroup(t, 162))) {
+	if blocksBuff(t, r) {
 		return nil
 	}
 	native, known := initiative.Buffs[r.Bid]
@@ -694,9 +720,9 @@ func (f *fightSim) startOfRound() []proto.Message {
 			// including when several statuses reach the same cap in one round.
 			for _, b := range u.buffs {
 				if b.kind == "dot" {
-					amount := b.casterAtk * b.pct / 100
+					amount := scaleAmount(b.casterAtk, b.pct, 100)
 					if b.base == "target_maxhp" {
-						amount = min(u.maxHP*b.pct/100, 10*b.casterAtk)
+						amount = min(scaleAmount(u.maxHP, b.pct, 100), scaleAmount(b.casterAtk, 10, 1))
 					}
 					damage := min(max(1, amount), u.hp-minHP)
 					u.loseHP(b.caster, damage)
@@ -711,7 +737,7 @@ func (f *fightSim) startOfRound() []proto.Message {
 					if b.base == "maxhp" {
 						base = b.casterMaxHP
 					}
-					u.gainHP(b.caster, min(max(0, base*b.pct/100), u.maxHP-u.hp))
+					u.gainHP(b.caster, min(scaleAmount(base, b.pct, 100), u.maxHP-u.hp))
 				}
 			}
 			var entries []proto.Message
@@ -812,22 +838,44 @@ func (f *fightSim) act(u *fightUnit, order int) proto.Message {
 	if u.hp <= 0 {
 		return nil
 	}
-	return f.castSkill(u, u.pickSkill(f.round, f.injured(u.ours)), order)
+	sid, plan := f.selectAction(u)
+	if sid == 0 {
+		return nil
+	}
+	return f.castPlanned(u, sid, order, plan)
 }
 
 func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
-	foes, friends := f.alive(!u.ours), f.alive(u.ours)
-	if u.hp <= 0 || len(foes) == 0 {
+	return f.castPlanned(u, sid, order, nil)
+}
+
+func (f *fightSim) castPlanned(u *fightUnit, sid int64, order int, plan *definedCast) proto.Message {
+	foes := f.alive(!u.ours)
+	if sid == 0 || u.hp <= 0 || len(foes) == 0 {
 		return nil
 	}
-	ignore, first := initiative.First[sid]
+	priority, ignore := u.castPriority(sid)
+	first := priority > 0
 	if u.has("stun") != nil && !ignore {
 		return nil
 	}
+	if d, ok := u.defs.Lookup(sid); ok {
+		return f.castDefined(u, d, order, plan)
+	}
+	friends := f.alive(u.ours)
 	rule := skillTable[sid]
 	targets := f.targetsOf(u, rule, foes, friends)
 	if rule.pure() && !first && !(sid/100 == 5043 && sid%100 >= 2) && !f.worth(rule, targets) {
-		sid = u.normalSkill()
+		sid = u.normalSkill(func(d skill.SkillDefinition) bool {
+			plan = f.planDefined(u, d)
+			return plan != nil
+		})
+		if sid == 0 {
+			return nil
+		}
+		if d, ok := u.defs.Lookup(sid); ok {
+			return f.castDefined(u, d, order, plan)
+		}
 		rule = skillTable[sid]
 		targets = f.targetsOf(u, rule, foes, friends)
 	}
@@ -854,45 +902,9 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 		switch {
 		case rule.pure(): // only statuses: nothing is hurt or healed
 		case rule.Heal > 0 && rule.Dmg == 0:
-			delta = atkOf(u) * pct / 100
-			if missing := t.maxHP - t.hp; delta > missing {
-				delta = missing
-			}
-		case t.has("shield") != nil:
-			sh := t.has("shield")
-			t.dropBuff(sh) // the shield takes the hit: nothing is lost
-			sh.remain = 0
-			buffList = append(buffList, buffEntry(2, sh, t.pos, f.round))
+			delta = healTarget(u, t, pct)
 		default:
-			base := int64(1)
-			if u.ours {
-				base = atkOf(u)
-				if half := (f.maxEnemy + 1) / 2; base < half && !f.realDamage {
-					base = half
-				}
-			} else if d := t.maxHP / 40 * f.teamShare() / 5; d > base {
-				base = d
-			}
-			dmg := base * pct / 100 * dealtPct(u) / 100
-			dmg += dmg * u.guild.damage / 1000
-			if c := critOf(u) - t.guild.tenacity; c > 0 && f.rng.Int63n(1000) < c {
-				crit = 1
-				dmg = dmg * critRatioOf(u) / 1000
-			}
-			dmg = dmg * takenPct(t) / 100
-			dmg -= dmg * t.guild.resistDamage(rule) / 1000
-			if dmg < 1 {
-				dmg = 1
-			}
-			if dmg > t.hp {
-				dmg = t.hp
-			}
-			delta = -dmg
-		}
-		if delta < 0 {
-			t.loseHP(u, -delta)
-		} else if delta > 0 {
-			t.gainHP(u, delta)
+			delta, crit, buffList = f.damageTarget(u, t, pct, rule)
 		}
 		for _, br := range rule.Buffs {
 			if br.Negative != (rule.Side == 1) || handledSpeedStatus(sid, br.Bid) {
@@ -912,18 +924,69 @@ func (f *fightSim) castSkill(u *fightUnit, sid int64, order int) proto.Message {
 		if t.hp <= 0 {
 			t.buffs = nil
 		}
-		effects = append(effects, proto.Message{
-			"order": len(effects) + 1, "actor": u.pos, "target": t.pos, "effect_bid": eid, "is_hit": 1, "is_crit": crit,
-			"hp_changed": delta, "hp": t.hp, "is_dead": b2i(t.hp <= 0), "camp_restrain": 0,
-			"buff_list": nonNil(buffList), "summon_list": []proto.Message{}, "sub_effect_play_list": []proto.Message{},
-			"is_blind": 0, "skill_bid_of_effect": sid, "actor_hp_changed": 0, "actor_is_dead": 0, "aid_actor": 0,
-			"total_hurt": 0, "hurt_reward": []proto.Message{},
-		})
+		effects = append(effects, castEffect(u, t, sid, eid, len(effects)+1, delta, crit, buffList))
 	}
 	effects = f.afterSpeedAction(u, sid, effects)
 	return proto.Message{
 		"order": order, "actor": u.pos, "target": targets[0].pos, "skill_bid": sid, "talk_pos": 0, "talk_content": "",
 		"effect_play": effects,
+	}
+}
+
+// damageTarget is the single hit settlement for both dispatch paths. A shield
+// consumes the hit without a crit roll. Statistics use the HP actually lost.
+func (f *fightSim) damageTarget(u, t *fightUnit, pct int64, rule skillRule) (delta, crit int64, buffs []proto.Message) {
+	if sh := t.has("shield"); sh != nil {
+		t.dropBuff(sh)
+		sh.remain = 0
+		return 0, 0, []proto.Message{buffEntry(2, sh, t.pos, f.round)}
+	}
+	base := int64(1)
+	if u.ours {
+		base = atkOf(u)
+		if half := f.maxEnemy/2 + f.maxEnemy%2; base < half && !f.realDamage {
+			base = half
+		}
+	} else if d := t.maxHP / 40 * f.teamShare() / 5; d > base {
+		base = d
+	}
+	dmg := scaleAmount(scaleAmount(base, pct, 100), dealtPct(u), 100)
+	dmg = addAmount(dmg, scaleAmount(dmg, u.guild.damage, 1000))
+	if c := critOf(u) - t.guild.tenacity; c > 0 && f.rng.Int63n(1000) < c {
+		crit = 1
+		dmg = scaleAmount(dmg, critRatioOf(u), 1000)
+	}
+	if rule.school != "none" {
+		dmg = scaleAmount(dmg, takenPct(t), 100)
+		dmg -= scaleAmount(dmg, t.guild.resistDamage(rule), 1000)
+	}
+	if dmg < 1 {
+		dmg = 1
+	}
+	if dmg > t.hp {
+		dmg = t.hp
+	}
+	t.loseHP(u, dmg)
+	return -dmg, crit, nil
+}
+
+func healTarget(u, t *fightUnit, pct int64) int64 {
+	delta := min(scaleAmount(atkOf(u), pct, 100), t.maxHP-t.hp)
+	if delta > 0 {
+		t.gainHP(u, delta)
+	} else if delta < 0 {
+		t.loseHP(u, -delta)
+	}
+	return delta
+}
+
+func castEffect(u, t *fightUnit, sid, eid int64, order int, delta, crit int64, buffList []proto.Message) proto.Message {
+	return proto.Message{
+		"order": order, "actor": u.pos, "target": t.pos, "effect_bid": eid, "is_hit": 1, "is_crit": crit,
+		"hp_changed": delta, "hp": t.hp, "is_dead": b2i(t.hp <= 0), "camp_restrain": 0,
+		"buff_list": nonNil(buffList), "summon_list": []proto.Message{}, "sub_effect_play_list": []proto.Message{},
+		"is_blind": 0, "skill_bid_of_effect": sid, "actor_hp_changed": 0, "actor_is_dead": 0, "aid_actor": 0,
+		"total_hurt": 0, "hurt_reward": []proto.Message{},
 	}
 }
 
@@ -949,8 +1012,13 @@ func playFight(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRounds
 // playFightOpts: with realDamage the heroes hit for their own attack; otherwise they hit at least half of the
 // strongest monster's hp, which makes the campaign winnable (see act).
 func playFightOpts(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRounds int, realDamage bool) ([]fightRound, bool, *fightSim) {
+	return playFightWithSkills(team, monsters, rng, maxRounds, realDamage, embeddedSkills)
+}
+
+func playFightWithSkills(team, monsters []fightUnit, rng *rand.Rand, maxRounds int, realDamage bool, defs skill.Snapshot) ([]fightRound, bool, *fightSim) {
 	f := &fightSim{units: append(append([]fightUnit(nil), team...), monsters...), rng: rng, teamSize: int64(len(team)), realDamage: realDamage}
 	for i := range f.units {
+		f.units[i].defs = defs
 		f.units[i].lastCast = map[int64]int{}
 	}
 	for _, m := range monsters {
@@ -979,15 +1047,23 @@ func playFightOpts(team []fightUnit, monsters []fightUnit, rng *rand.Rand, maxRo
 			}
 		}
 		order := append(f.alive(true), f.alive(false)...)
-		priority := map[*fightUnit]bool{}
+		priority := map[*fightUnit]int{}
 		for _, u := range order {
-			sid := u.pickSkill(f.round, f.injured(u.ours))
-			ignore, first := initiative.First[sid]
-			priority[u] = first && (u.has("stun") == nil || ignore)
+			for _, id := range u.skills {
+				if p, _ := u.castPriority(id); p == 0 {
+					continue
+				}
+				sid, _ := f.selectAction(u)
+				p, ignore := u.castPriority(sid)
+				if p > 0 && (u.has("stun") == nil || ignore) {
+					priority[u] = p
+				}
+				break
+			}
 		}
 		sort.SliceStable(order, func(i, j int) bool {
 			if priority[order[i]] != priority[order[j]] {
-				return priority[order[i]]
+				return priority[order[i]] > priority[order[j]]
 			}
 			return actsBefore(order[i], order[j])
 		})
@@ -1133,7 +1209,7 @@ func sideUnits(ownerRID int64, ownerSrv string, slots []store.FormationSlot, for
 			sids = append(sids, id)
 			skills = append(skills, proto.Message{"skill_bid": id, "end_round": 0})
 		}
-		u := fightUnit{pos: pos, sex: int64(b2i(initiative.Male[h.BID])), baseSpeed: m.Int("speed"), level: m.Int("lev"), def: m.Int("def"), hp: m.Int("hp"), maxHP: m.Int("hp"), atk: m.Int("atk"), breakLev: m.Int("break_lev"),
+		u := fightUnit{pos: pos, career: int64(info.Type), sex: int64(b2i(initiative.Male[h.BID])), baseSpeed: m.Int("speed"), level: m.Int("lev"), def: m.Int("def"), hp: m.Int("hp"), maxHP: m.Int("hp"), atk: m.Int("atk"), breakLev: m.Int("break_lev"),
 			crit: m.Int("crit_rate") + baseCritRate, critRatio: m.Int("crit_ratio"), camp: int64(info.Camp), skills: sids, ours: ours, guild: guildCombatBonusOf(h), openingMitigation: mitigationSkill(h)}
 		u.addTraining(skillSpeed(sids).plus(wornSpeed(h)))
 		units = append(units, u)

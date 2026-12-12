@@ -37,3 +37,6 @@
 /deploy/out/
 /deploy/*.tar.gz
 /deploy/server.local
+
+# Worktree-local Go cache and benchmark output
+/tmp/

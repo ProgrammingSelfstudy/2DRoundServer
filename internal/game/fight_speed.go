@@ -282,18 +282,25 @@ func handledSpeedStatus(sid, bid int64) bool {
 }
 
 func (f *fightSim) afterSpeedAction(u *fightUnit, sid int64, effects []proto.Message) []proto.Message {
-	main := effects
-	effects = append(effects, f.hasteReactions(main)...)
+	rule := skillTable[sid]
+	var hits []proto.Message
+	if rule.Dmg != 0 || rule.Normal == 1 {
+		hits = effects
+	}
+	return f.afterAction(u, sid, effects, hits, rule.Type == "active_skill" && rule.Normal != 1)
+}
+
+// sid is zero for a configured cast. Existing passive holders react to
+// the actual damage entries even when a skill mixes damage and status effects.
+func (f *fightSim) afterAction(u *fightUnit, sid int64, effects, hits []proto.Message, active bool) []proto.Message {
+	effects = append(effects, f.hasteReactions(effects)...)
 	allies := f.alive(u.ours)
 	didHit, killed := false, false
 	give := func(caster *fightUnit, skill, bid int64, targets []*fightUnit) {
 		effects = append(effects, f.statusBatch(caster, skill, speedRule(bid), targets)...)
 	}
-	for _, e := range main {
+	for _, e := range hits {
 		if e.Int("is_hit") == 0 || (e.Int("target") <= 9) == u.ours {
-			continue
-		}
-		if skillTable[sid].Dmg == 0 && skillTable[sid].Normal != 1 {
 			continue
 		}
 		didHit = true
@@ -401,7 +408,7 @@ func (f *fightSim) afterSpeedAction(u *fightUnit, sid int64, effects []proto.Mes
 			}
 		}
 	}
-	if skillTable[sid].Type == "active_skill" && skillTable[sid].Normal != 1 {
+	if active {
 		for _, t := range f.alive(!u.ours) {
 			if niji := familySkill(t, 77840); niji != 0 {
 				bid := initiative.Refs[niji][0]

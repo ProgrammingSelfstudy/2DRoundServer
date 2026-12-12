@@ -1,0 +1,1248 @@
+{
+  "scanned_jsonl": 124,
+  "frames": {
+    "20002": 175,
+    "20004": 172
+  },
+  "omitted": {
+    "20027": 4,
+    "20002": 2,
+    "20004": 2
+  },
+  "distinct_frames": 287,
+  "distinct_effects": 1467,
+  "distinct_ones": 305,
+  "camps": [
+    {
+      "attacker": null,
+      "defender": null,
+      "zero": 195,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 1,
+      "zero": 35,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 2,
+      "zero": 25,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 3,
+      "zero": 32,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 4,
+      "zero": 49,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 5,
+      "zero": 10,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 7,
+      "zero": 126,
+      "one": 0
+    },
+    {
+      "attacker": 1,
+      "defender": 1,
+      "zero": 72,
+      "one": 0
+    },
+    {
+      "attacker": 1,
+      "defender": 2,
+      "zero": 0,
+      "one": 2
+    },
+    {
+      "attacker": 1,
+      "defender": 3,
+      "zero": 58,
+      "one": 0
+    },
+    {
+      "attacker": 1,
+      "defender": 4,
+      "zero": 1,
+      "one": 0
+    },
+    {
+      "attacker": 1,
+      "defender": 7,
+      "zero": 23,
+      "one": 0
+    },
+    {
+      "attacker": 2,
+      "defender": 1,
+      "zero": 6,
+      "one": 0
+    },
+    {
+      "attacker": 2,
+      "defender": 2,
+      "zero": 13,
+      "one": 0
+    },
+    {
+      "attacker": 2,
+      "defender": 3,
+      "zero": 0,
+      "one": 1
+    },
+    {
+      "attacker": 2,
+      "defender": 4,
+      "zero": 2,
+      "one": 0
+    },
+    {
+      "attacker": 2,
+      "defender": 7,
+      "zero": 28,
+      "one": 0
+    },
+    {
+      "attacker": 3,
+      "defender": 1,
+      "zero": 1,
+      "one": 66
+    },
+    {
+      "attacker": 3,
+      "defender": 2,
+      "zero": 5,
+      "one": 0
+    },
+    {
+      "attacker": 3,
+      "defender": 3,
+      "zero": 88,
+      "one": 0
+    },
+    {
+      "attacker": 3,
+      "defender": 4,
+      "zero": 24,
+      "one": 0
+    },
+    {
+      "attacker": 3,
+      "defender": 7,
+      "zero": 5,
+      "one": 0
+    },
+    {
+      "attacker": 4,
+      "defender": 1,
+      "zero": 1,
+      "one": 0
+    },
+    {
+      "attacker": 4,
+      "defender": 2,
+      "zero": 1,
+      "one": 0
+    },
+    {
+      "attacker": 4,
+      "defender": 3,
+      "zero": 3,
+      "one": 0
+    },
+    {
+      "attacker": 4,
+      "defender": 4,
+      "zero": 8,
+      "one": 0
+    },
+    {
+      "attacker": 4,
+      "defender": 7,
+      "zero": 12,
+      "one": 0
+    },
+    {
+      "attacker": 5,
+      "defender": 1,
+      "zero": 2,
+      "one": 0
+    },
+    {
+      "attacker": 5,
+      "defender": 4,
+      "zero": 0,
+      "one": 1
+    },
+    {
+      "attacker": 5,
+      "defender": 5,
+      "zero": 4,
+      "one": 0
+    },
+    {
+      "attacker": 5,
+      "defender": 7,
+      "zero": 15,
+      "one": 0
+    },
+    {
+      "attacker": 7,
+      "defender": 1,
+      "zero": 39,
+      "one": 90
+    },
+    {
+      "attacker": 7,
+      "defender": 2,
+      "zero": 40,
+      "one": 117
+    },
+    {
+      "attacker": 7,
+      "defender": 3,
+      "zero": 34,
+      "one": 67
+    },
+    {
+      "attacker": 7,
+      "defender": 4,
+      "zero": 5,
+      "one": 32
+    },
+    {
+      "attacker": 7,
+      "defender": 5,
+      "zero": 23,
+      "one": 46
+    },
+    {
+      "attacker": 7,
+      "defender": 7,
+      "zero": 419,
+      "one": 0
+    }
+  ],
+  "opposing_damage_camps": [
+    {
+      "attacker": null,
+      "defender": null,
+      "zero": 68,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 1,
+      "zero": 35,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 2,
+      "zero": 25,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 3,
+      "zero": 32,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 4,
+      "zero": 49,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 5,
+      "zero": 6,
+      "one": 0
+    },
+    {
+      "attacker": 0,
+      "defender": 7,
+      "zero": 104,
+      "one": 0
+    },
+    {
+      "attacker": 1,
+      "defender": 1,
+      "zero": 24,
+      "one": 0
+    },
+    {
+      "attacker": 1,
+      "defender": 2,
+      "zero": 0,
+      "one": 2
+    },
+    {
+      "attacker": 1,
+      "defender": 3,
+      "zero": 54,
+      "one": 0
+    },
+    {
+      "attacker": 1,
+      "defender": 4,
+      "zero": 1,
+      "one": 0
+    },
+    {
+      "attacker": 1,
+      "defender": 7,
+      "zero": 6,
+      "one": 0
+    },
+    {
+      "attacker": 2,
+      "defender": 1,
+      "zero": 6,
+      "one": 0
+    },
+    {
+      "attacker": 2,
+      "defender": 2,
+      "zero": 1,
+      "one": 0
+    },
+    {
+      "attacker": 2,
+      "defender": 3,
+      "zero": 0,
+      "one": 1
+    },
+    {
+      "attacker": 2,
+      "defender": 4,
+      "zero": 2,
+      "one": 0
+    },
+    {
+      "attacker": 2,
+      "defender": 7,
+      "zero": 12,
+      "one": 0
+    },
+    {
+      "attacker": 3,
+      "defender": 1,
+      "zero": 0,
+      "one": 66
+    },
+    {
+      "attacker": 3,
+      "defender": 2,
+      "zero": 2,
+      "one": 0
+    },
+    {
+      "attacker": 3,
+      "defender": 3,
+      "zero": 35,
+      "one": 0
+    },
+    {
+      "attacker": 3,
+      "defender": 4,
+      "zero": 21,
+      "one": 0
+    },
+    {
+      "attacker": 3,
+      "defender": 7,
+      "zero": 2,
+      "one": 0
+    },
+    {
+      "attacker": 4,
+      "defender": 2,
+      "zero": 1,
+      "one": 0
+    },
+    {
+      "attacker": 4,
+      "defender": 3,
+      "zero": 3,
+      "one": 0
+    },
+    {
+      "attacker": 4,
+      "defender": 7,
+      "zero": 3,
+      "one": 0
+    },
+    {
+      "attacker": 5,
+      "defender": 1,
+      "zero": 2,
+      "one": 0
+    },
+    {
+      "attacker": 5,
+      "defender": 4,
+      "zero": 0,
+      "one": 1
+    },
+    {
+      "attacker": 5,
+      "defender": 7,
+      "zero": 11,
+      "one": 0
+    },
+    {
+      "attacker": 7,
+      "defender": 1,
+      "zero": 0,
+      "one": 90
+    },
+    {
+      "attacker": 7,
+      "defender": 2,
+      "zero": 0,
+      "one": 117
+    },
+    {
+      "attacker": 7,
+      "defender": 3,
+      "zero": 0,
+      "one": 67
+    },
+    {
+      "attacker": 7,
+      "defender": 4,
+      "zero": 0,
+      "one": 32
+    },
+    {
+      "attacker": 7,
+      "defender": 5,
+      "zero": 0,
+      "one": 46
+    },
+    {
+      "attacker": 7,
+      "defender": 7,
+      "zero": 66,
+      "one": 0
+    }
+  ],
+  "opposing_hero_positions": [
+    {
+      "pos": 10,
+      "count": 6,
+      "source": "original-2026-11-01/auto-ladder.jsonl:13"
+    },
+    {
+      "pos": 11,
+      "count": 39,
+      "source": "original-2026-10-27/11-arena.jsonl:646"
+    },
+    {
+      "pos": 12,
+      "count": 6,
+      "source": "original-2026-11-01/auto-ladder.jsonl:13"
+    },
+    {
+      "pos": 13,
+      "count": 64,
+      "source": "original-2026-10-27/11-arena.jsonl:616"
+    },
+    {
+      "pos": 14,
+      "count": 76,
+      "source": "original-2026-10-27/11-arena.jsonl:616"
+    },
+    {
+      "pos": 15,
+      "count": 65,
+      "source": "original-2026-10-27/11-arena.jsonl:616"
+    },
+    {
+      "pos": 16,
+      "count": 79,
+      "source": "original-2026-10-27/11-arena.jsonl:616"
+    },
+    {
+      "pos": 17,
+      "count": 18,
+      "source": "original-2026-10-27/21-planes-afk-2.jsonl:1141"
+    },
+    {
+      "pos": 18,
+      "count": 77,
+      "source": "original-2026-10-27/11-arena.jsonl:616"
+    }
+  ],
+  "events": {
+    "开场": {
+      "source": "original-2026-10-27/11-arena.jsonl:618",
+      "cmd": 20002,
+      "round": 1,
+      "play": 0,
+      "order": 1,
+      "skill_bid": 0,
+      "actor": 6,
+      "target": 6,
+      "effect": {
+        "index": 0,
+        "order": 1,
+        "actor": 6,
+        "target": 6,
+        "skill_bid_of_effect": 757402,
+        "effect_bid": 7574002,
+        "hp_changed": 0,
+        "hp": 120168,
+        "is_dead": 0
+      }
+    },
+    "立即复活": {
+      "source": "original-2026-10-27/11-arena.jsonl:649",
+      "cmd": 20004,
+      "round": 1,
+      "play": 1,
+      "order": 3,
+      "skill_bid": 757103,
+      "actor": 6,
+      "target": 11,
+      "effect": {
+        "index": 3,
+        "order": 10,
+        "actor": 11,
+        "target": 11,
+        "skill_bid_of_effect": 773201,
+        "effect_bid": 7732001,
+        "hp_changed": 2269,
+        "hp": 2269,
+        "is_dead": 0
+      }
+    },
+    "见闻色反击标记": {
+      "source": "original-2026-10-27/11-arena.jsonl:649",
+      "cmd": 20004,
+      "round": 1,
+      "play": 2,
+      "order": 4,
+      "skill_bid": 776102,
+      "actor": 18,
+      "target": 6,
+      "effect": {
+        "index": 0,
+        "order": 11,
+        "actor": 6,
+        "target": 6,
+        "skill_bid_of_effect": 757202,
+        "effect_bid": 7572002,
+        "hp_changed": 0,
+        "hp": 120168,
+        "is_dead": 0
+      }
+    },
+    "回合结束": {
+      "source": "original-2026-10-27/22-arena.jsonl:671",
+      "cmd": 20004,
+      "round": 1,
+      "play": 3,
+      "order": 5,
+      "skill_bid": 757012,
+      "actor": 6,
+      "target": 18,
+      "effect": {
+        "index": 1,
+        "order": 16,
+        "actor": 18,
+        "target": 18,
+        "skill_bid_of_effect": 776202,
+        "effect_bid": 7762002,
+        "hp_changed": 11852,
+        "hp": 19088,
+        "is_dead": 0
+      }
+    },
+    "贝基反击标记": {
+      "source": "original-2026-11-01/auto-heaven.jsonl:20",
+      "cmd": 20004,
+      "round": 1,
+      "play": 10,
+      "order": 12,
+      "skill_bid": 757012,
+      "actor": 6,
+      "target": 10,
+      "effect": {
+        "index": 2,
+        "order": 29,
+        "actor": 10,
+        "target": 10,
+        "skill_bid_of_effect": 509402,
+        "effect_bid": 5094011,
+        "hp_changed": 0,
+        "hp": 52617,
+        "is_dead": 0
+      }
+    },
+    "贝基反击出手": {
+      "source": "original-2026-11-01/auto-heaven.jsonl:20",
+      "cmd": 20004,
+      "round": 1,
+      "play": 11,
+      "order": 13,
+      "skill_bid": 509021,
+      "actor": 10,
+      "target": 6,
+      "effect": {
+        "index": 0,
+        "order": 32,
+        "actor": 10,
+        "target": 6,
+        "skill_bid_of_effect": 0,
+        "effect_bid": 5090201,
+        "hp_changed": -835,
+        "hp": 120971,
+        "is_dead": 0
+      }
+    },
+    "受击": {
+      "source": "original-2026-11-01/followup-ladder.jsonl:18",
+      "cmd": 20004,
+      "round": 1,
+      "play": 3,
+      "order": 5,
+      "skill_bid": 757012,
+      "actor": 6,
+      "target": 16,
+      "effect": {
+        "index": 2,
+        "order": 10,
+        "actor": 10,
+        "target": 6,
+        "skill_bid_of_effect": 213401,
+        "effect_bid": 2134001,
+        "hp_changed": 0,
+        "hp": 121806,
+        "is_dead": 0
+      }
+    },
+    "死亡": {
+      "source": "original-2026-11-01/followup-ladder.jsonl:90",
+      "cmd": 20004,
+      "round": 1,
+      "play": 1,
+      "order": 3,
+      "skill_bid": 511102,
+      "actor": 11,
+      "target": 2,
+      "effect": {
+        "index": 1,
+        "order": 3,
+        "actor": 18,
+        "target": 18,
+        "skill_bid_of_effect": 214401,
+        "effect_bid": 2144001,
+        "hp_changed": 0,
+        "hp": 13027,
+        "is_dead": 0
+      }
+    },
+    "击杀": {
+      "source": "original-2026-11-04-autonomous/round2-evidence.jsonl:41",
+      "cmd": 20004,
+      "round": 1,
+      "play": 6,
+      "order": 7,
+      "skill_bid": 541104,
+      "actor": 15,
+      "target": 2,
+      "effect": {
+        "index": 0,
+        "order": 172,
+        "actor": 15,
+        "target": 2,
+        "skill_bid_of_effect": 541104,
+        "effect_bid": 5411004,
+        "hp_changed": -152924773,
+        "hp": 0,
+        "is_dead": 1
+      }
+    },
+    "击杀追施": {
+      "source": "original-2026-11-04-autonomous/round2-evidence.jsonl:41",
+      "cmd": 20004,
+      "round": 1,
+      "play": 7,
+      "order": 8,
+      "skill_bid": 541104,
+      "actor": 15,
+      "target": 9,
+      "effect": {
+        "index": 0,
+        "order": 194,
+        "actor": 15,
+        "target": 9,
+        "skill_bid_of_effect": 541104,
+        "effect_bid": 5411004,
+        "hp_changed": -153121413,
+        "hp": 0,
+        "is_dead": 1
+      }
+    },
+    "连击标记": {
+      "source": "original-2026-11-04-autonomous/round2-evidence.jsonl:41",
+      "cmd": 20004,
+      "round": 1,
+      "play": 11,
+      "order": 12,
+      "skill_bid": 541001,
+      "actor": 7,
+      "target": 14,
+      "effect": {
+        "index": 1,
+        "order": 246,
+        "actor": 7,
+        "target": 14,
+        "skill_bid_of_effect": 750203,
+        "effect_bid": 7502004,
+        "hp_changed": 0,
+        "hp": 757675805,
+        "is_dead": 0
+      }
+    },
+    "跨回复活": {
+      "source": "original-2026-11-04-autonomous/round2-evidence.jsonl:43",
+      "cmd": 20002,
+      "round": 2,
+      "play": 0,
+      "order": 1,
+      "skill_bid": 0,
+      "actor": 2,
+      "target": 2,
+      "effect": {
+        "index": 0,
+        "order": 0,
+        "actor": 2,
+        "target": 2,
+        "skill_bid_of_effect": 700901,
+        "effect_bid": 7009001,
+        "hp_changed": 160335601,
+        "hp": 160335601,
+        "is_dead": 0
+      }
+    },
+    "回合开始": {
+      "source": "original-2026-11-04-autonomous/round2-evidence.jsonl:43",
+      "cmd": 20002,
+      "round": 2,
+      "play": 0,
+      "order": 1,
+      "skill_bid": 0,
+      "actor": 2,
+      "target": 2,
+      "effect": {
+        "index": 1,
+        "order": 2,
+        "actor": 4,
+        "target": 4,
+        "skill_bid_of_effect": 553204,
+        "effect_bid": 5532004,
+        "hp_changed": 0,
+        "hp": 608583962,
+        "is_dead": 0
+      }
+    }
+  },
+  "nested_parents": {
+    "20004": 198
+  },
+  "sub_sources": [
+    {
+      "sub_skill_id": 0,
+      "count": 127,
+      "nonzero_hp": 9,
+      "example": {
+        "source": "original-2026-10-27/11-arena.jsonl:649",
+        "cmd": 20004,
+        "round": 1,
+        "play": 2,
+        "order": 4,
+        "skill_bid": 776102,
+        "actor": 18,
+        "target": 6,
+        "effect": {
+          "index": 1,
+          "order": 11,
+          "actor": 18,
+          "target": 6,
+          "skill_bid_of_effect": 776102,
+          "effect_bid": 7761002,
+          "hp_changed": 0,
+          "hp": 120168,
+          "is_dead": 0
+        },
+        "sub_index": 0,
+        "sub": {
+          "extra_effect": [
+            {
+              "extra_key": 2,
+              "extra_param": 12391
+            }
+          ],
+          "sub_effect_id": 7761002,
+          "sub_hp_changed": 0,
+          "sub_is_hit": 1,
+          "sub_skill_id": 0,
+          "sub_target": 6
+        }
+      }
+    },
+    {
+      "sub_skill_id": 541201,
+      "count": 8,
+      "nonzero_hp": 0,
+      "example": {
+        "source": "original-2026-11-01/arena-32-fights.jsonl:119",
+        "cmd": 20004,
+        "round": 1,
+        "play": 1,
+        "order": 3,
+        "skill_bid": 757012,
+        "actor": 6,
+        "target": 11,
+        "effect": {
+          "index": 0,
+          "order": 26,
+          "actor": 6,
+          "target": 11,
+          "skill_bid_of_effect": 0,
+          "effect_bid": 7570012,
+          "hp_changed": 0,
+          "hp": 374565,
+          "is_dead": 0
+        },
+        "sub_index": 1,
+        "sub": {
+          "extra_effect": [],
+          "sub_effect_id": 5412001,
+          "sub_hp_changed": 0,
+          "sub_is_hit": 1,
+          "sub_skill_id": 541201,
+          "sub_target": 11
+        }
+      }
+    },
+    {
+      "sub_skill_id": 541204,
+      "count": 23,
+      "nonzero_hp": 0,
+      "example": {
+        "source": "original-2026-11-04-autonomous/round2-evidence.jsonl:41",
+        "cmd": 20004,
+        "round": 1,
+        "play": 3,
+        "order": 4,
+        "skill_bid": 24055,
+        "actor": 41,
+        "target": 11,
+        "effect": {
+          "index": 5,
+          "order": 97,
+          "actor": 41,
+          "target": 15,
+          "skill_bid_of_effect": 24055,
+          "effect_bid": 240505,
+          "hp_changed": 0,
+          "hp": 776790605,
+          "is_dead": 0
+        },
+        "sub_index": 1,
+        "sub": {
+          "extra_effect": [],
+          "sub_effect_id": 5412004,
+          "sub_hp_changed": 0,
+          "sub_is_hit": 1,
+          "sub_skill_id": 541204,
+          "sub_target": 15
+        }
+      }
+    },
+    {
+      "sub_skill_id": 750401,
+      "count": 4,
+      "nonzero_hp": 4,
+      "example": {
+        "source": "original-2026-11-01/auto-territory.jsonl:14",
+        "cmd": 20004,
+        "round": 1,
+        "play": 2,
+        "order": 4,
+        "skill_bid": 929103,
+        "actor": 17,
+        "target": 6,
+        "effect": {
+          "index": 2,
+          "order": 8,
+          "actor": 17,
+          "target": 4,
+          "skill_bid_of_effect": 929103,
+          "effect_bid": 9291003,
+          "hp_changed": -49597,
+          "hp": 0,
+          "is_dead": 1
+        },
+        "sub_index": 1,
+        "sub": {
+          "extra_effect": [],
+          "sub_effect_id": 7504002,
+          "sub_hp_changed": 14321,
+          "sub_is_hit": 1,
+          "sub_skill_id": 750401,
+          "sub_target": 17
+        }
+      }
+    },
+    {
+      "sub_skill_id": 750403,
+      "count": 20,
+      "nonzero_hp": 20,
+      "example": {
+        "source": "original-2026-11-04-autonomous/round2-evidence.jsonl:41",
+        "cmd": 20004,
+        "round": 1,
+        "play": 2,
+        "order": 3,
+        "skill_bid": 771014,
+        "actor": 18,
+        "target": 9,
+        "effect": {
+          "index": 1,
+          "order": 72,
+          "actor": 18,
+          "target": 9,
+          "skill_bid_of_effect": 700126,
+          "effect_bid": 7001206,
+          "hp_changed": 0,
+          "hp": 467336922,
+          "is_dead": 0
+        },
+        "sub_index": 0,
+        "sub": {
+          "extra_effect": [],
+          "sub_effect_id": 7504004,
+          "sub_hp_changed": 90120386,
+          "sub_is_hit": 1,
+          "sub_skill_id": 750403,
+          "sub_target": 18
+        }
+      }
+    },
+    {
+      "sub_skill_id": 757202,
+      "count": 88,
+      "nonzero_hp": 0,
+      "example": {
+        "source": "original-2026-10-27/11-arena.jsonl:649",
+        "cmd": 20004,
+        "round": 1,
+        "play": 2,
+        "order": 4,
+        "skill_bid": 776102,
+        "actor": 18,
+        "target": 6,
+        "effect": {
+          "index": 1,
+          "order": 11,
+          "actor": 18,
+          "target": 6,
+          "skill_bid_of_effect": 776102,
+          "effect_bid": 7761002,
+          "hp_changed": 0,
+          "hp": 120168,
+          "is_dead": 0
+        },
+        "sub_index": 1,
+        "sub": {
+          "extra_effect": [],
+          "sub_effect_id": 7573012,
+          "sub_hp_changed": 0,
+          "sub_is_hit": 1,
+          "sub_skill_id": 757202,
+          "sub_target": 6
+        }
+      }
+    },
+    {
+      "sub_skill_id": 767204,
+      "count": 30,
+      "nonzero_hp": 18,
+      "example": {
+        "source": "original-2026-11-04-autonomous/round2-evidence.jsonl:41",
+        "cmd": 20004,
+        "round": 1,
+        "play": 2,
+        "order": 3,
+        "skill_bid": 771014,
+        "actor": 18,
+        "target": 9,
+        "effect": {
+          "index": 1,
+          "order": 72,
+          "actor": 18,
+          "target": 9,
+          "skill_bid_of_effect": 700126,
+          "effect_bid": 7001206,
+          "hp_changed": 0,
+          "hp": 467336922,
+          "is_dead": 0
+        },
+        "sub_index": 1,
+        "sub": {
+          "extra_effect": [],
+          "sub_effect_id": 7672004,
+          "sub_hp_changed": 73222813,
+          "sub_is_hit": 1,
+          "sub_skill_id": 767204,
+          "sub_target": 18
+        }
+      }
+    },
+    {
+      "sub_skill_id": 769204,
+      "count": 4,
+      "nonzero_hp": 0,
+      "example": {
+        "source": "original-2026-11-01/arena-32-fights.jsonl:119",
+        "cmd": 20004,
+        "round": 1,
+        "play": 1,
+        "order": 3,
+        "skill_bid": 757012,
+        "actor": 6,
+        "target": 11,
+        "effect": {
+          "index": 2,
+          "order": 26,
+          "actor": 6,
+          "target": 17,
+          "skill_bid_of_effect": 0,
+          "effect_bid": 7570012,
+          "hp_changed": 0,
+          "hp": 17916830,
+          "is_dead": 0
+        },
+        "sub_index": 1,
+        "sub": {
+          "extra_effect": [],
+          "sub_effect_id": 7692004,
+          "sub_hp_changed": 0,
+          "sub_is_hit": 1,
+          "sub_skill_id": 769204,
+          "sub_target": 17
+        }
+      }
+    },
+    {
+      "sub_skill_id": 780204,
+      "count": 62,
+      "nonzero_hp": 0,
+      "example": {
+        "source": "original-2026-11-04-autonomous/round2-evidence.jsonl:41",
+        "cmd": 20004,
+        "round": 1,
+        "play": 3,
+        "order": 4,
+        "skill_bid": 24055,
+        "actor": 41,
+        "target": 11,
+        "effect": {
+          "index": 4,
+          "order": 97,
+          "actor": 41,
+          "target": 13,
+          "skill_bid_of_effect": 24055,
+          "effect_bid": 240505,
+          "hp_changed": 0,
+          "hp": 769963145,
+          "is_dead": 0
+        },
+        "sub_index": 1,
+        "sub": {
+          "extra_effect": [],
+          "sub_effect_id": 7802004,
+          "sub_hp_changed": 0,
+          "sub_is_hit": 1,
+          "sub_skill_id": 780204,
+          "sub_target": 13
+        }
+      }
+    }
+  ],
+  "shadow": [
+    {
+      "source": "original-2026-11-01/followup-tower.jsonl:24",
+      "cmd": 20004,
+      "round": 2,
+      "play": 1,
+      "order": 3,
+      "skill_bid": 517301,
+      "actor": 13,
+      "target": 5,
+      "effects": [
+        {
+          "index": 0,
+          "order": 3,
+          "actor": 13,
+          "target": 5,
+          "skill_bid_of_effect": 517301,
+          "effect_bid": 5173011,
+          "hp_changed": -1550,
+          "hp": 2390,
+          "is_dead": 0,
+          "hp_before": 3940,
+          "buff_count": 0
+        },
+        {
+          "index": 1,
+          "order": 3,
+          "actor": 13,
+          "target": 9,
+          "skill_bid_of_effect": 517301,
+          "effect_bid": 5173011,
+          "hp_changed": -1456,
+          "hp": 4396,
+          "is_dead": 0,
+          "hp_before": 5852,
+          "buff_count": 0
+        },
+        {
+          "index": 2,
+          "order": 3,
+          "actor": 13,
+          "target": 4,
+          "skill_bid_of_effect": 517301,
+          "effect_bid": 5173011,
+          "hp_changed": -1552,
+          "hp": 511,
+          "is_dead": 0,
+          "hp_before": 2063,
+          "buff_count": 0
+        },
+        {
+          "index": 3,
+          "order": 3,
+          "actor": 13,
+          "target": 2,
+          "skill_bid_of_effect": 517301,
+          "effect_bid": 5173011,
+          "hp_changed": -1183,
+          "hp": 2348,
+          "is_dead": 0,
+          "hp_before": 3531,
+          "buff_count": 0
+        },
+        {
+          "index": 4,
+          "order": 3,
+          "actor": 13,
+          "target": 6,
+          "skill_bid_of_effect": 517301,
+          "effect_bid": 5173011,
+          "hp_changed": -1190,
+          "hp": 524,
+          "is_dead": 0,
+          "hp_before": 1714,
+          "buff_count": 0
+        }
+      ]
+    },
+    {
+      "source": "original-2026-11-01/followup-tower.jsonl:64",
+      "cmd": 20004,
+      "round": 2,
+      "play": 1,
+      "order": 3,
+      "skill_bid": 517301,
+      "actor": 13,
+      "target": 9,
+      "effects": [
+        {
+          "index": 0,
+          "order": 3,
+          "actor": 13,
+          "target": 9,
+          "skill_bid_of_effect": 517301,
+          "effect_bid": 5173011,
+          "hp_changed": -1213,
+          "hp": 2913,
+          "is_dead": 0,
+          "hp_before": 4126,
+          "buff_count": 0
+        },
+        {
+          "index": 1,
+          "order": 3,
+          "actor": 13,
+          "target": 5,
+          "skill_bid_of_effect": 517301,
+          "effect_bid": 5173011,
+          "hp_changed": -1291,
+          "hp": 3567,
+          "is_dead": 0,
+          "hp_before": 4858,
+          "buff_count": 0
+        },
+        {
+          "index": 2,
+          "order": 3,
+          "actor": 13,
+          "target": 4,
+          "skill_bid_of_effect": 517301,
+          "effect_bid": 5173011,
+          "hp_changed": -1293,
+          "hp": 1690,
+          "is_dead": 0,
+          "hp_before": 2983,
+          "buff_count": 0
+        },
+        {
+          "index": 3,
+          "order": 3,
+          "actor": 13,
+          "target": 6,
+          "skill_bid_of_effect": 517301,
+          "effect_bid": 5173011,
+          "hp_changed": -991,
+          "hp": 723,
+          "is_dead": 0,
+          "hp_before": 1714,
+          "buff_count": 0
+        },
+        {
+          "index": 4,
+          "order": 3,
+          "actor": 13,
+          "target": 2,
+          "skill_bid_of_effect": 517301,
+          "effect_bid": 5173011,
+          "hp_changed": -986,
+          "hp": 2125,
+          "is_dead": 0,
+          "hp_before": 3111,
+          "buff_count": 0
+        }
+      ]
+    }
+  ]
+}

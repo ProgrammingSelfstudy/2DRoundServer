@@ -1,0 +1,19 @@
+{
+  "skillBid": 990801,
+  "kind": "active",
+  "cast": {"firstRound": 2, "cooldown": 1, "priority": 2},
+  "verified": false,
+  "reason": "Synthetic integration fixture for group reuse and all four executors.",
+  "targets": [
+    {"id": "hit", "side": "enemy", "area": "any", "order": "random", "take": 3},
+    {"id": "status", "side": "enemy", "from": "hit", "order": "random", "take": 2},
+    {"id": "friend", "side": "ally", "order": "lowestHP", "take": 1}
+  ],
+  "effects": [
+    {"verified": false, "reason": "Synthetic test effect.", "kind": "damage", "group": "hit", "school": "magic", "atkPct": 100, "hits": 2, "effectBid": 9908001},
+    {"verified": false, "reason": "Synthetic test effect.", "kind": "addBuff", "group": "status", "chance": 100, "effectBid": 9908002,
+     "buff": {"bid": 99081, "kind": "speed_down", "pct": 10, "rounds": 2, "negative": true}},
+    {"verified": false, "reason": "Synthetic test effect.", "kind": "heal", "group": "friend", "atkPct": 120, "effectBid": 9908003},
+    {"verified": false, "reason": "Synthetic test effect.", "kind": "purge", "group": "friend", "count": 1, "chance": 100, "effectBid": 9908004}
+  ]
+}

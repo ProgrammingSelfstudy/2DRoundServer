@@ -26,14 +26,35 @@ type monsterDef struct {
 	Lev    int64   `json:"lev"`
 	Head   string  `json:"head"` // the hero template the monster is made of
 	Skills []int64 `json:"skills"`
+	Slot   int64   `json:"slot,omitempty"` // monster1..monster5 of a unit group: the position in the group's formation; 0 = by list order
 }
 
 type dungeonUnit struct {
-	Name     string       `json:"name"`
-	UnitID   int64        `json:"unit_id"`
-	Group    string       `json:"group"` // shown as the opponent's name
-	Power    int64        `json:"power"`
-	Monsters []monsterDef `json:"monsters"`
+	Name      string       `json:"name"`
+	UnitID    int64        `json:"unit_id"`
+	Group     string       `json:"group"` // shown as the opponent's name
+	Power     int64        `json:"power"`
+	Formation int64        `json:"formation"` // formation type of the unit group (data_unit1 formation[1])
+	Monsters  []monsterDef `json:"monsters"`
+}
+
+// formationType is the group's formation, formation 1 when the table gives none.
+func (w dungeonUnit) formationType() int64 {
+	if _, ok := formCells[w.Formation]; ok {
+		return w.Formation
+	}
+	return 1
+}
+
+// posOf is the battle position of the group's i-th listed monster: monster K stands on
+// position K of the group's formation, on the enemy side (cell + 9), as the original's
+// enemy lineup does (actionyearmonster_monster_info); a monster without a slot falls back
+// to monsterPos.
+func (w dungeonUnit) posOf(i int) int64 {
+	if m := w.Monsters[i]; m.Slot > 0 {
+		return battleCell(w.formationType(), m.Slot) + 9
+	}
+	return monsterPos[i]
 }
 
 var dungeonUnits = func() map[int64]dungeonUnit {
@@ -46,9 +67,9 @@ var dungeonUnits = func() map[int64]dungeonUnit {
 	return f.Dungeons
 }()
 
-// monsterPos are the battle positions of a dungeon's monsters in the order of the
-// client's monster1..monster5: the capture has 18, 16, 15 for the first three, the
-// same slots our heroes use (9, 7, 6) plus 9; the last two are our guess.
+// monsterPos are the battle positions of monster1..monster5 in formation 1 (cells 9, 7,
+// 6, 4, 5 plus 9; the capture has 18, 16, 15 for the first three). Unit groups place
+// their monsters by their own formation (dungeonUnit.posOf); this is the fallback.
 var monsterPos = []int64{18, 16, 15, 13, 14}
 
 // monsterHPPerLevel gives a monster its hp: 134 per level makes the 3rd-level
@@ -85,7 +106,11 @@ func lowestStar(bid int64) int {
 // 67 where the template gives 51). Attack only sizes heals and damage over time, as
 // the monsters' hits are tiny (see buildFight).
 func monsterOf(m monsterDef, idx int) (fightUnit, proto.Message) {
-	pos := monsterPos[idx]
+	return monsterAt(m, monsterPos[idx])
+}
+
+// monsterAt is monsterOf at a given battle position.
+func monsterAt(m monsterDef, pos int64) (fightUnit, proto.Message) {
 	sids := m.Skills
 	if len(sids) == 0 {
 		sids = []int64{defaultMonsterSkill}

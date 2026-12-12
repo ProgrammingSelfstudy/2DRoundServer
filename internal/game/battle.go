@@ -112,7 +112,7 @@ func hookWave(wave dungeonUnit) []proto.Message {
 		if len(u.skills) > 0 {
 			sid = u.skills[0]
 		}
-		out = append(out, hookMonster(m.Bid, monsterPos[i]-9, u.speed, sid))
+		out = append(out, hookMonster(m.Bid, wave.posOf(i)-9, u.speed, sid))
 	}
 	return out
 }

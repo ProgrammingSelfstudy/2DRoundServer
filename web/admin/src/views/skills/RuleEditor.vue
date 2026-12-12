@@ -155,7 +155,7 @@
       <summary>预览设置</summary>
       <el-form label-position="top">
         <el-form-item label="正式 H5 入口"
-          ><el-input v-model="gameURL" aria-label="正式 H5 入口" placeholder="https://game.example.com/"
+          ><el-input :model-value="library.gameURL" readonly aria-label="正式 H5 入口" placeholder="https://game.example.com/"
         /></el-form-item>
         <div class="pair">
           <el-form-item label="敌方木桩数"
@@ -292,7 +292,6 @@ const busy = ref(false),
   error = ref(""),
   validation = ref(""),
   previewStatus = ref("");
-const gameURL = ref(props.library.gameURL || sessionStorage.getItem("skill-h5-url") || "");
 const targets = ref(6),
   seed = ref(17);
 const bound = computed(() =>
@@ -469,24 +468,14 @@ async function simulate() {
 async function playReplay() {
   error.value = "";
   closeTrainer();
-  let popup: Window | null = null;
   try {
-    const url = new URL(gameURL.value);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
-      throw Error("请输入正式 H5 的 HTTP 或 HTTPS 地址");
-    const embedded =
-      url.origin === location.origin || url.origin === new URL(props.library.frameOrigin || location.origin).origin;
-    if (!embedded) {
-      popup = window.open("about:blank", "_blank");
-      if (!popup) throw Error("请允许打开 H5 预览窗口");
-    }
+    if (!props.library.gameURL || !props.library.frameOrigin) throw Error("请在客户端资源配置中设置可信的 HTTPS 游戏地址");
+    const url = new URL(props.library.gameURL);
+    if (url.origin !== props.library.frameOrigin || url.username || url.password)
+      throw Error("预览来源与游戏配置不一致");
     if (!replay.value) await simulate();
     const packet = replay.value;
-    if (!packet) {
-      popup?.close();
-      return;
-    }
-    sessionStorage.setItem("skill-h5-url", url.href);
+    if (!packet) return;
     const channel = Array.from(crypto.getRandomValues(new Uint32Array(4)), v => v.toString(16).padStart(8, "0")).join("");
     url.searchParams.set("skillpreview", "admin");
     url.hash = new URLSearchParams({ channel, admin: location.origin }).toString();
@@ -508,7 +497,7 @@ async function playReplay() {
     let active = true,
       sent = false;
     const listen = async (event: MessageEvent) => {
-      const target = popup ?? trainerFrame.value?.contentWindow,
+      const target = trainerFrame.value?.contentWindow,
         m = event.data;
       if (!active || !target || event.source !== target || event.origin !== url.origin || m?.channel !== channel) return;
       if (m.type === "skill-preview:ready" && !sent) {
@@ -591,17 +580,12 @@ async function playReplay() {
       active = false;
       clearTimeout(wait);
       window.removeEventListener("message", listen);
-      popup?.close();
       closePreview = () => {};
     };
     window.addEventListener("message", listen);
-    if (popup) popup.location.replace(url.href);
-    else {
-      trainerURL.value = url.href;
-      trainerOpen.value = true;
-    }
+    trainerURL.value = url.href;
+    trainerOpen.value = true;
   } catch (e) {
-    popup?.close();
     error.value = message(e);
     closeTrainer();
   }

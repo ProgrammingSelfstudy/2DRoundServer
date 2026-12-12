@@ -84,7 +84,12 @@ func (s *Server) payProof(w http.ResponseWriter, r *http.Request, p *principal) 
 		internalErr(w, s, err)
 		return
 	}
-	writeJSON(w, 200, map[string]string{"image": "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)})
+	history, err := s.Store.PayProofReplacements(r.PathValue("no"))
+	if err != nil {
+		internalErr(w, s, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"image": "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), "replacements": history})
 }
 
 func (s *Server) rows(orders []store.PayOrder) []payOrderRow {

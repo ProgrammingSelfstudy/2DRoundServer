@@ -110,7 +110,7 @@ func (r *runner) api(method, path string, body any, status int) proto.Message {
 }
 func (r *runner) token() (string, bool) {
 	q := url.Values{"username": {r.f.Live.Username}, "password": {r.f.Live.Password}}
-	res, e := (&http.Client{Timeout: 10 * time.Second}).Get("http://" + r.cfg.LoginHTTP.Addr + "/userlogin/userLogins2?" + q.Encode())
+	res, e := (&http.Client{Timeout: 10 * time.Second}).PostForm("http://"+r.cfg.LoginHTTP.Addr+"/userlogin/userLogins2", q)
 	if e != nil {
 		log.Fatal("game HTTP login unavailable")
 	}

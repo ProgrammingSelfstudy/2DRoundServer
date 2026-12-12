@@ -7,6 +7,7 @@ log_max_mb: 20
 log_keep: 5
 
 login_http:
+  legacy_query_credentials: false
   # loopback: players reach it through Caddy (https://play.example.com/loginapi/...)
   addr: 127.0.0.1:8081
   # false requires explicit registration; set true temporarily only if testers should auto-create accounts by logging in.
@@ -15,6 +16,7 @@ login_http:
   public_base: https://play.example.com/loginapi
 
 gateway:
+  max_connections: 4096
   # the original client's TCP port: not used by the H5 page, so it stays on loopback
   tcp_addr: 127.0.0.1:8800
   # loopback: Caddy forwards wss://<domain>/ws here, so this port is not opened to the internet

@@ -41,7 +41,9 @@
       <el-form-item label="清单地址"
         ><el-input v-model="form.manifest_url" aria-label="清单地址" style="width: 320px" placeholder="https://..."
       /></el-form-item>
-      <el-form-item label="清单 hash"><el-input v-model="form.manifest_hash" aria-label="清单 hash" /></el-form-item>
+      <el-form-item label="完整清单 SHA-256"><el-input v-model="form.manifest_hash" aria-label="完整清单 SHA-256" /></el-form-item>
+      <el-form-item label="启动清单地址"><el-input v-model="form.boot_manifest_url" aria-label="启动清单地址" placeholder="可选" /></el-form-item>
+      <el-form-item label="启动清单 SHA-256"><el-input v-model="form.boot_manifest_hash" aria-label="启动清单 SHA-256" /></el-form-item>
       <el-form-item label="备注"><el-input v-model="form.note" aria-label="备注" maxlength="200" /></el-form-item>
       <el-button type="primary" native-type="submit" :loading="command.busy.value">登记草稿</el-button>
     </el-form>
@@ -96,7 +98,7 @@ const releases = ref<Release[]>([]);
 const saved = ref<Record<string, string>>({});
 const draft = reactive<Record<string, string>>({ h5_game_url: "", cdn_base: "", ws_url: "", update_url: "", min_version: "", notice: "" });
 const switchText = ref("");
-const form = reactive({ version: "", manifest_url: "", manifest_hash: "", note: "" });
+const form = reactive({ version: "", manifest_url: "", manifest_hash: "", boot_manifest_url: "", boot_manifest_hash: "", note: "" });
 const columns: Column[] = [
   { key: "id", label: "ID" },
   { key: "platform", label: "平台" },
@@ -161,7 +163,7 @@ async function create() {
     `登记 ${platform.value} 版本 ${form.version}（草稿，不会立刻生效）？`
   );
   if (done) {
-    Object.assign(form, { version: "", manifest_url: "", manifest_hash: "", note: "" });
+    Object.assign(form, { version: "", manifest_url: "", manifest_hash: "", boot_manifest_url: "", boot_manifest_hash: "", note: "" });
     void load();
   }
 }

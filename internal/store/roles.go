@@ -62,13 +62,18 @@ func scanRole(sc interface{ Scan(...any) error }) (*Role, error) {
 
 // CreateRole returns ErrConflict when the name is already used on that server.
 func (s *Store) CreateRole(accountID int64, srvID, name string, sex, career, faceID int) (*Role, error) {
-	res, err := s.db.Exec(`INSERT INTO roles(account_id,srv_id,name,sex,career,face_id,created_at) VALUES(?,?,?,?,?,?,?)`,
-		accountID, srvID, name, sex, career, faceID, s.unix())
+	res, err := s.db.Exec(`INSERT INTO roles(account_id,srv_id,name,sex,career,face_id,created_at) SELECT id,?,?,?,?,?,? FROM accounts WHERE id=? AND status=1`,
+		srvID, name, sex, career, faceID, s.unix(), accountID)
 	if isUnique(err) {
 		return nil, ErrConflict
 	}
 	if err != nil {
 		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, err
+	} else if n != 1 {
+		return nil, ErrNotFound
 	}
 	id, _ := res.LastInsertId()
 	return s.RoleByID(id)
@@ -225,10 +230,15 @@ func (s *Store) CreateRoleAutoName(accountID int64, srvID, prefix string, sex, c
 	}
 	defer tx.Rollback()
 	tmp := fmt.Sprintf("\x00tmp-%d-%d", accountID, s.now().UnixNano())
-	res, err := tx.Exec(`INSERT INTO roles(account_id,srv_id,name,sex,career,face_id,created_at) VALUES(?,?,?,?,?,?,?)`,
-		accountID, srvID, tmp, sex, career, faceID, s.unix())
+	res, err := tx.Exec(`INSERT INTO roles(account_id,srv_id,name,sex,career,face_id,created_at) SELECT id,?,?,?,?,?,? FROM accounts WHERE id=? AND status=1`,
+		srvID, tmp, sex, career, faceID, s.unix(), accountID)
 	if err != nil {
 		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, err
+	} else if n != 1 {
+		return nil, ErrNotFound
 	}
 	rid, _ := res.LastInsertId()
 	name := fmt.Sprintf("%s%d", prefix, rid)

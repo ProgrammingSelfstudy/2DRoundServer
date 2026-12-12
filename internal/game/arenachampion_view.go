@@ -1,6 +1,7 @@
 package game
 
 import (
+	"errors"
 	"sort"
 	"strconv"
 	"time"
@@ -254,16 +255,42 @@ func (c *champSvc) view(s *gateway.Session, fn func(role *store.Role, stt *champ
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := s.Now()
-	stt, _, err := c.load(role.SrvID, now)
-	if err != nil {
-		return err
+	for attempt := 0; attempt < 4; attempt++ {
+		now := s.Now()
+		stt, _, err := c.load(role.SrvID, now)
+		if err != nil {
+			return err
+		}
+		err = fn(role, stt, c.phaseOf(stt, now), now)
+		if !errors.Is(err, store.ErrGlobalChanged) {
+			return err
+		}
 	}
-	return fn(role, stt, c.phaseOf(stt, now), now)
+	return store.ErrGlobalChanged
 }
 
 func (c *champSvc) save(srv string, stt *champState) error {
-	return c.st.SaveGlobal(srv, c.module, stt)
+	if len(stt.replays) == 0 {
+		return c.persist(c.st, srv, stt)
+	}
+	return c.st.Transaction(func(tx *store.Store) error { return c.persist(tx, srv, stt) })
+}
+
+// Replays are prepared outside the write transaction. Their IDs, bets, chips
+// and the event state all use the same successful snapshot comparison.
+func (c *champSvc) persist(db *store.Store, srv string, stt *champState) error {
+	for _, pending := range stt.replays {
+		id, err := db.AddReplay(pending.replay)
+		if err != nil {
+			return err
+		}
+		pending.match.Replay = id
+	}
+	next, err := db.SaveGlobalIfCurrent(srv, c.module, stt.source, stt)
+	if err == nil {
+		stt.source, stt.replays = next, nil
+	}
+	return err
 }
 
 func (c *champSvc) roleInfo(s *gateway.Session, _ proto.Message) error {
@@ -271,16 +298,21 @@ func (c *champSvc) roleInfo(s *gateway.Session, _ proto.Message) error {
 		msg := proto.Message{"rank": 0, "best_rank": c.best(role.RID, p.ev, c.indexOf(p.ev, role.RID)), "can_bet": 0, "group": 0}
 		if p.ev != nil {
 			idx := c.indexOf(p.ev, role.RID)
-			ch := c.grant(p.ev, role.RID, p.round, idx >= 0)
-			msg["can_bet"] = ch.Have
+			if !p.over && !p.ev.Done {
+				ch := p.ev.Chips[role.RID]
+				if ch == nil || !ch.Touched || ch.Granted <= p.round {
+					ch = c.grant(p.ev, role.RID, p.round, idx >= 0)
+					if err := c.save(role.SrvID, stt); err != nil {
+						return err
+					}
+				}
+				msg["can_bet"] = ch.Have
+			}
 			if idx >= 0 {
 				msg["rank"] = c.ranks(p.ev)[idx]
 				if p.ev.Entries[idx].Seed > 0 {
 					msg["group"] = p.ev.Entries[idx].Group
 				}
-			}
-			if err := c.save(role.SrvID, stt); err != nil {
-				return err
 			}
 		}
 		if err := s.Send(c.id(20251), msg); err != nil {
@@ -331,44 +363,49 @@ func (c *champSvc) guessMatch(s *gateway.Session, _ proto.Message) error {
 
 func (c *champSvc) bet(s *gateway.Session, req proto.Message) error {
 	return c.view(s, func(role *store.Role, stt *champState, p champPhase, now time.Time) error {
-		refuse := func(msg string) error {
-			return s.Send(c.id(20254), proto.Message{"code": 0, "msg": msg, "can_bet": 0, "bet_type": 0, "bet_val": 0})
-		}
-		ev := p.ev
-		if ev == nil || p.over || p.round < 0 || p.status != 2 {
-			return refuse("现在不是竞猜时间")
-		}
 		side, amount := req.Int("bet_type"), req.Int("bet_val")
-		if side != 1 && side != 2 {
-			return refuse("请选择要竞猜的一方")
-		}
-		ch := c.grant(ev, role.RID, p.round, c.indexOf(ev, role.RID) >= 0)
-		limit := min(ch.Have, champCfg.num("guess_limit"))
-		if amount <= 0 || amount > limit {
-			return refuse("竞猜币不足")
-		}
-		for _, b := range ev.Bets[role.RID] {
-			if int(b.Round) == p.round {
-				return refuse("本轮已经竞猜过了")
-			}
-		}
-		j := ev.Guess[p.round]
-		pa, pb := ev.pools(p.round, j)
-		ratio := champOdds(pa, pb)
-		if side == 2 {
-			ratio = champOdds(pb, pa)
-		}
-		ch.Have -= amount
-		ev.Bets[role.RID] = append(ev.Bets[role.RID], champBet{Round: int64(p.round), Match: int64(j), Side: side, Amount: amount, Ratio: ratio})
-		if err := c.save(role.SrvID, stt); err != nil {
+		reason, err := c.placeBet(role, stt, p, side, amount)
+		if err != nil {
 			return err
 		}
-		if err := s.Send(c.id(20254), proto.Message{"code": 1, "msg": "竞猜成功", "can_bet": ch.Have, "bet_type": side, "bet_val": amount}); err != nil {
+		if reason != "" {
+			return s.Send(c.id(20254), proto.Message{"code": 0, "msg": reason, "can_bet": 0, "bet_type": 0, "bet_val": 0})
+		}
+		if err := s.Send(c.id(20254), proto.Message{"code": 1, "msg": "竞猜成功", "can_bet": p.ev.Chips[role.RID].Have, "bet_type": side, "bet_val": amount}); err != nil {
 			return err
 		}
-		pa, pb = ev.pools(p.round, j)
+		pa, pb := p.ev.pools(p.round, p.ev.Guess[p.round])
 		return s.Send(c.id(20257), proto.Message{"a_bet": pa, "b_bet": pb, "a_bet_ratio": champOdds(pa, pb), "b_bet_ratio": champOdds(pb, pa)})
 	})
+}
+
+func (c *champSvc) placeBet(role *store.Role, stt *champState, p champPhase, side, amount int64) (string, error) {
+	ev := p.ev
+	if ev == nil || ev.Done || p.over || p.round < 0 || p.status != 2 {
+		return "现在不是竞猜时间", nil
+	}
+	if side != 1 && side != 2 {
+		return "请选择要竞猜的一方", nil
+	}
+	ch := c.grant(ev, role.RID, p.round, c.indexOf(ev, role.RID) >= 0)
+	limit := min(ch.Have, champCfg.num("guess_limit"))
+	if amount <= 0 || amount > limit {
+		return "竞猜币不足", nil
+	}
+	for _, b := range ev.Bets[role.RID] {
+		if int(b.Round) == p.round {
+			return "本轮已经竞猜过了", nil
+		}
+	}
+	j := ev.Guess[p.round]
+	pa, pb := ev.pools(p.round, j)
+	ratio := champOdds(pa, pb)
+	if side == 2 {
+		ratio = champOdds(pb, pa)
+	}
+	ch.Have -= amount
+	ev.Bets[role.RID] = append(ev.Bets[role.RID], champBet{Round: int64(p.round), Match: int64(j), Side: side, Amount: amount, Ratio: ratio})
+	return "", c.save(role.SrvID, stt)
 }
 
 func (c *champSvc) myBets(s *gateway.Session, _ proto.Message) error {

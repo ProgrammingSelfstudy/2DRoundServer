@@ -242,8 +242,8 @@ func TestAccountsAndRolesBanAndKick(t *testing.T) {
 	if r := e.do(operator, "POST", fmt.Sprintf("/api/accounts/%d/ban", r1.AccountID), map[string]any{"reason": "外挂"}); r.Status != 200 {
 		t.Fatalf("ban: %d %s", r.Status, r.Body)
 	}
-	if len(e.gw.kicks) != 2 {
-		t.Fatalf("both roles of the account must be kicked: %v", e.gw.kicks)
+	if len(e.gw.kicks) != 1 || e.gw.kicks[0] != fmt.Sprintf("account:%d", r1.AccountID) {
+		t.Fatalf("the whole account must be disconnected: %v", e.gw.kicks)
 	}
 	if _, err := e.st.AccountByToken(tok); err == nil {
 		t.Fatal("a banned account keeps a working game token")

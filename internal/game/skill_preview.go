@@ -1,6 +1,7 @@
 package game
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math/rand"
@@ -74,6 +75,15 @@ type SkillReplay struct {
 	Attribute   PreviewAttribute  `json:"attribute"`
 	Statistics  PreviewStatistics `json:"statistics"`
 	Buffs       map[int64][]any   `json:"buffs"`
+}
+
+// ResponseJSON enforces the same output budget for public and admin training.
+func (r SkillReplay) ResponseJSON() ([]byte, error) {
+	data, err := json.Marshal(r)
+	if err == nil && len(data) > 2<<20 {
+		return nil, fmt.Errorf("训练战报超过 2 MiB，请减少目标或技能效果")
+	}
+	return data, err
 }
 
 // Damage includes the killing hit's overkill. HP loss counts only health removed
@@ -505,6 +515,9 @@ func previewOnce(lib *skillbook.Library, slot GameSkillSlot, s *skillbook.Skill,
 	}
 	f.syncBook()
 	if f.book != nil {
+		if f.book.runtime.Exhausted() {
+			return SkillReplay{}, fmt.Errorf("技能施放或战斗事件超过单场预算")
+		}
 		f.pullBook()
 	}
 	token := ""

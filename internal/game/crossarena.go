@@ -153,6 +153,7 @@ type caHonoured struct {
 }
 
 type caBoard struct {
+	source  string
 	Roles   map[int64]*caRole
 	Honour  []caHonoured
 	Settled int64
@@ -188,14 +189,13 @@ func RegisterCrossArena(r *gateway.Router, db *store.Store) {
 		25607: c.boxes, 25608: c.takeBox, 25609: c.refresh, 25610: c.status, 25612: c.cards, 25613: c.flip, 25614: c.honour,
 		25615: c.ranking, 25616: c.logs, 25617: c.report, 25618: c.reds,
 	} {
-		r.Handle(cmd, c.wrap(cmd, h))
+		r.Handle(cmd, c.wrap(h))
 	}
 }
 
-// wrap runs a handler on the board under the lock and saves the board afterwards. A role below the level is
-// answered as one the arena is closed to (the client asks at login): it gets a standing of its own that is not kept, and
-// the commands that change something are refused.
-func (c *caSvc) wrap(cmd uint16, fn func(*gateway.Session, *caCtx, proto.Message) error) gateway.Handler {
+// A read only persists a changed role profile or day. Each gameplay mutation
+// saves before its first acknowledgement and rechecks its original board.
+func (c *caSvc) wrap(fn func(*gateway.Session, *caCtx, proto.Message) error) gateway.Handler {
 	return func(s *gateway.Session, req proto.Message) error {
 		if s.Role() == nil {
 			return nil
@@ -206,24 +206,45 @@ func (c *caSvc) wrap(cmd uint16, fn func(*gateway.Session, *caCtx, proto.Message
 		if err != nil {
 			return err
 		}
-		now := s.Now()
-		b, err := c.board(role.SrvID, now)
-		if err != nil {
-			return err
+		low := int64(role.Lev) < caMinLev
+		if !low {
+			if _, err := starterGrant(c.st, role); err != nil {
+				return err
+			}
 		}
-		if int64(role.Lev) < caMinLev {
-			cx := &caCtx{role: role, now: now, b: b, me: &caRole{RID: role.RID, SrvID: role.SrvID, Name: role.Name, Lev: int64(role.Lev), Score: caInitScore}, low: true}
-			return fn(s, cx, req)
+		for attempt := 0; attempt < 4; attempt++ {
+			now := s.Now()
+			b, err := c.board(role.SrvID, now)
+			if err != nil {
+				return err
+			}
+			cx := &caCtx{role: role, now: now, b: b, low: low}
+			if low {
+				cx.me = &caRole{RID: role.RID, SrvID: role.SrvID, Name: role.Name, Lev: int64(role.Lev), Score: caInitScore}
+				return fn(s, cx, req)
+			}
+			var changed bool
+			cx.me, changed, err = b.touch(role, now)
+			if err == nil && changed {
+				err = b.save(c.st, role.SrvID)
+			}
+			if err == nil {
+				err = fn(s, cx, req)
+			}
+			if !errors.Is(err, store.ErrGlobalChanged) {
+				return err
+			}
 		}
-		if _, err := starterGrant(c.st, role); err != nil {
-			return err
-		}
-		cx := &caCtx{role: role, now: now, b: b, me: b.touch(role, now)}
-		if err := fn(s, cx, req); err != nil {
-			return err
-		}
-		return c.st.SaveGlobal(role.SrvID, caModule, b)
+		return store.ErrGlobalChanged
 	}
+}
+
+func (b *caBoard) save(db *store.Store, srv string) error {
+	next, err := db.SaveGlobalIfCurrent(srv, caModule, b.source, b)
+	if err == nil {
+		b.source = next
+	}
+	return err
 }
 
 // ---- the season
@@ -263,31 +284,97 @@ func caNextOpen(now time.Time) int64 {
 	return 0
 }
 
+var errArenaClockBehind = errors.New("arena: request time precedes the stored standings")
+
 func (c *caSvc) board(srv string, now time.Time) (*caBoard, error) {
-	b := &caBoard{}
-	if _, err := c.st.LoadGlobal(srv, caModule, b); err != nil {
-		return nil, err
-	}
-	if b.Roles == nil {
-		b.Roles = map[int64]*caRole{}
-	}
-	key, _, _ := caSeason(now)
-	var old []*caRole
-	for _, r := range b.Roles {
-		if r.Season != key {
-			old = append(old, r)
-		}
-	}
-	if len(old) > 0 {
-		if err := c.settle(srv, b, old); err != nil {
+	load := func(db *store.Store) (*caBoard, error) {
+		b := &caBoard{}
+		var err error
+		b.source, err = db.LoadGlobalSnapshot(srv, caModule, b)
+		if err != nil {
 			return nil, err
 		}
+		if b.Roles == nil {
+			b.Roles = map[int64]*caRole{}
+		}
+		return b, nil
+	}
+	b, err := load(c.st)
+	if err != nil {
+		return nil, err
+	}
+	key, _, _ := caSeason(now)
+	check := func(b *caBoard) (bool, error) {
+		if b.Settled > key {
+			return false, errArenaClockBehind
+		}
+		due := false
+		for _, r := range b.Roles {
+			if r.Season > key {
+				return false, errArenaClockBehind
+			}
+			due = due || r.Season < key
+		}
+		return due, nil
+	}
+	due, err := check(b)
+	if err != nil {
+		return nil, err
+	}
+	if !due {
+		return b, nil
+	}
+	roll := func(tx *store.Store) error {
+		var err error
+		b, err = load(tx)
+		if err != nil {
+			return err
+		}
+		if due, err := check(b); err != nil || !due {
+			return err
+		}
+		var old []*caRole
+		for _, r := range b.Roles {
+			if r.Season != key {
+				old = append(old, r)
+			}
+		}
+		seasons := map[int64][]*caRole{}
+		for _, r := range old {
+			seasons[r.Season] = append(seasons[r.Season], r)
+		}
+		previous, _, _ := caSeason(now.In(dayZone).AddDate(0, 0, -7))
+		var honour []caHonoured
+		for season, roles := range seasons {
+			if err := settleArenaSeason(tx, srv, b, roles); err != nil {
+				return err
+			}
+			if season == previous {
+				honour = b.Honour
+			}
+		}
+		b.Honour = honour
 		for _, r := range old {
 			r.Season, r.Score, r.Fought, r.Wins, r.Loses, r.Best, r.Fights = key, caInitScore, false, 0, 0, 0, 0
 			r.Opps, r.Cards = nil, nil
 		}
 		b.Settled = key
-		if err := c.st.SaveGlobal(srv, caModule, b); err != nil {
+		return b.save(tx, srv)
+	}
+	applied, err := c.st.SettleEventOnce(srv, caModule, key, roll)
+	if err != nil {
+		return nil, err
+	}
+	if !applied {
+		// A migrated or restored document can lag a durable receipt. Re-read
+		// under the write reservation. Individual mail receipts remain authoritative.
+		err = c.st.Transaction(func(tx *store.Store) error {
+			if err := tx.LockGlobalWrite(srv, caModule); err != nil {
+				return err
+			}
+			return roll(tx)
+		})
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -295,7 +382,7 @@ func (c *caSvc) board(srv string, now time.Time) (*caBoard, error) {
 }
 
 // settle mails the rank rewards of the season that is over to the ranked roles and keeps the first three for the honour list.
-func (c *caSvc) settle(srv string, b *caBoard, roles []*caRole) error {
+func settleArenaSeason(tx *store.Store, srv string, b *caBoard, roles []*caRole) error {
 	ranked := caRanked(roles)
 	b.Honour = nil
 	for i, r := range ranked {
@@ -307,7 +394,7 @@ func (c *caSvc) settle(srv string, b *caBoard, roles []*caRole) error {
 			if rank >= rk.Min && rank <= rk.Max {
 				m := store.Mail{SrvID: srv, Subject: "跨服竞技场排名奖励", Content: "本赛季跨服竞技场你的最终排名是第" + itoa64(rank) + "名，这是排名奖励。",
 					FromName: "跨服竞技场", CreatedBy: "crossarena", Attachments: attachmentsOf(rk.Items)}
-				if _, err := c.st.CreateMail(m, []int64{r.RID}); err != nil {
+				if err := tx.DeliverEventMail(m, r.Season, r.RID, "rank"); err != nil {
 					return err
 				}
 				break
@@ -355,7 +442,7 @@ func (b *caBoard) rankOf(rid int64) int64 {
 }
 
 // touch gets the role's standing, new for a role never seen, with the day's counters brought up to date.
-func (b *caBoard) touch(role *store.Role, now time.Time) *caRole {
+func (b *caBoard) touch(role *store.Role, now time.Time) (*caRole, bool, error) {
 	key, _, _ := caSeason(now)
 	r := b.Roles[role.RID]
 	if r == nil {
@@ -366,11 +453,16 @@ func (b *caBoard) touch(role *store.Role, now time.Time) *caRole {
 	if face == 0 {
 		face = store.DefaultFaceID
 	}
+	day := dayKey(now)
+	if r.Day > day {
+		return nil, false, errArenaClockBehind
+	}
+	changed := r.Day != day || r.SrvID != role.SrvID || r.Name != role.Name || r.Lev != int64(role.Lev) || r.Face != face
 	r.SrvID, r.Name, r.Lev, r.Face = role.SrvID, role.Name, int64(role.Lev), face
-	if day := dayKey(now); r.Day != day {
+	if r.Day != day {
 		r.Day, r.Used, r.Taken = day, 0, nil
 	}
-	return r
+	return r, changed, nil
 }
 
 // ---- teams
@@ -545,18 +637,6 @@ func (c *caSvc) draw(cx *caCtx, rng *rand.Rand) ([]caOpp, error) {
 	return out, nil
 }
 
-func (c *caSvc) ensureOpps(cx *caCtx) error {
-	if len(cx.me.Opps) == caOpps {
-		return nil
-	}
-	opps, err := c.draw(cx, c.rng())
-	if err != nil {
-		return err
-	}
-	cx.me.Opps = opps
-	return nil
-}
-
 func (cx *caCtx) oppByRID(rid int64) *caOpp {
 	for i := range cx.me.Opps {
 		if cx.me.Opps[i].RID == rid {
@@ -597,8 +677,17 @@ func oppMessage(o caOpp) proto.Message {
 }
 
 func (c *caSvc) list(s *gateway.Session, cx *caCtx, _ proto.Message) error {
-	if err := c.ensureOpps(cx); err != nil {
-		return err
+	if len(cx.me.Opps) != caOpps {
+		opps, err := c.draw(cx, c.rng())
+		if err != nil {
+			return err
+		}
+		cx.me.Opps = opps
+		if !cx.low {
+			if err := cx.b.save(c.st, cx.role.SrvID); err != nil {
+				return err
+			}
+		}
 	}
 	list := []proto.Message{}
 	for _, o := range cx.me.Opps {
@@ -717,6 +806,9 @@ func (c *caSvc) saveForms(s *gateway.Session, cx *caCtx, req proto.Message) erro
 		}
 		cx.me.Atk = forms
 	}
+	if err := cx.b.save(c.st, cx.role.SrvID); err != nil {
+		return err
+	}
 	return s.Send(25604, proto.Message{"code": 1, "msg": ""})
 }
 
@@ -740,6 +832,9 @@ func (c *caSvc) refresh(s *gateway.Session, cx *caCtx, _ proto.Message) error {
 	}
 	cx.me.Opps = opps
 	cx.me.RefAt = cx.now.Unix() + caCfg.num("ref_time")
+	if err := cx.b.save(c.st, cx.role.SrvID); err != nil {
+		return err
+	}
 	if err := reply(1, ""); err != nil {
 		return err
 	}
@@ -778,10 +873,12 @@ func (c *caSvc) takeBox(s *gateway.Session, cx *caCtx, req proto.Message) error 
 	for _, it := range items {
 		splitGains([]sellGain{{it[0], it[1]}}, 1, ga, gi)
 	}
-	if err := c.st.Exchange(cx.role.RID, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
+	cx.me.Taken = append(cx.me.Taken, num)
+	if err := c.st.ExchangeAndSave(cx.role.RID, nil, nil, ga, gi, func(tx *store.Store) error {
+		return cx.b.save(tx, cx.role.SrvID)
+	}); err != nil {
 		return err
 	}
-	cx.me.Taken = append(cx.me.Taken, num)
 	if err := s.Send(25608, proto.Message{"code": 1, "msg": ""}); err != nil {
 		return err
 	}
@@ -792,6 +889,72 @@ func (c *caSvc) takeBox(s *gateway.Session, cx *caCtx, req proto.Message) error 
 		return err
 	}
 	return sendBackpack(s, c.st)
+}
+
+// worshipArenaHonour advances the authoritative board under its usual lock. Eligibility,
+// the daily receipt, both counters and the asset gain are checked and committed together.
+func worshipArenaHonour(db *store.Store, role *store.Role, rid int64, srv string, now time.Time) (string, error) {
+	_, owner, err := globalOwner(db, caModule)
+	if err != nil {
+		return "", err
+	}
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	if _, err := (&caSvc{st: db}).board(role.SrvID, now); err != nil {
+		return "", err
+	}
+	var reason string
+	denied := errors.New("honour target unavailable")
+	err = db.Transaction(func(tx *store.Store) error {
+		claimed, err := tx.ClaimCounter(role.RID, worshipKey(dayKey(now), worshipCrossArena, rid))
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			reason = "今天已经膜拜过了"
+			return nil
+		}
+		board := &caBoard{}
+		if _, err := tx.LoadGlobal(role.SrvID, caModule, board); err != nil {
+			return err
+		}
+		key, _, _ := caSeason(now)
+		eligible := false
+		for _, h := range board.Honour {
+			if board.Settled == key && h.Rank >= 1 && h.Rank <= caHonour && h.RID == rid && h.SrvID == srv {
+				eligible = true
+				break
+			}
+		}
+		if !eligible {
+			reason = "该玩家不在本期荣誉榜"
+			return denied
+		}
+		target, err := tx.RoleByID(rid)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && (target.Status != 1 || target.SrvID != srv)) {
+			reason = "玩家不存在"
+			return denied
+		}
+		if err != nil {
+			return err
+		}
+		total, err := tx.AddCounter(rid, worshipGot, 1)
+		if err != nil {
+			return err
+		}
+		like := caCfg.pair("like_reward")
+		ga, gi := map[int64]int64{}, map[int64]int64{}
+		splitGains([]sellGain{{like[0], like[1]}}, 1, ga, gi)
+		if err := tx.Exchange(role.RID, nil, nil, ga, gi); err != nil {
+			return err
+		}
+		growWorshipped(tx, rid, role.Name, total, now.Unix())
+		return nil
+	})
+	if errors.Is(err, denied) {
+		return reason, nil
+	}
+	return reason, err
 }
 
 func (c *caSvc) honour(s *gateway.Session, cx *caCtx, _ proto.Message) error {
@@ -948,12 +1111,6 @@ func (c *caSvc) flip(s *gateway.Session, cx *caCtx, req proto.Message) error {
 	}
 	ga, gi := map[int64]int64{}, map[int64]int64{}
 	splitGains([]sellGain{{card.Reward[0], card.Reward[1]}}, 1, ga, gi)
-	if err := c.st.Exchange(cx.role.RID, spendA, spendI, ga, gi); err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			return refuse("钻石不足")
-		}
-		return err
-	}
 	card.Status = 2
 	for i := range cx.me.Cards {
 		if cx.me.Cards[i].Status == 0 {
@@ -962,6 +1119,14 @@ func (c *caSvc) flip(s *gateway.Session, cx *caCtx, req proto.Message) error {
 	}
 	if taken+1 == len(cx.me.Cards) {
 		cx.me.Cards = nil
+	}
+	if err := c.st.ExchangeAndSave(cx.role.RID, spendA, spendI, ga, gi, func(tx *store.Store) error {
+		return cx.b.save(tx, cx.role.SrvID)
+	}); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return refuse("钻石不足")
+		}
+		return err
 	}
 	if err := s.Send(25613, proto.Message{"code": 1, "msg": ""}); err != nil {
 		return err
@@ -990,19 +1155,20 @@ func caIntro(mf, tf int64, objects []proto.Message, mine int, myName, foeName st
 }
 
 type caDuels struct {
-	duels  []atDuel
-	rounds [][]fightRound
-	intros []proto.Message
-	hurts  []proto.Message
-	wins   int64
-	loses  int64
-	won    bool
+	replays map[int]store.Replay
+	duels   []atDuel
+	rounds  [][]fightRound
+	intros  []proto.Message
+	hurts   []proto.Message
+	wins    int64
+	loses   int64
+	won     bool
 }
 
 // play fights the teams in order, team i against team i, until one side has two wins. A team without heroes loses to
 // one with heroes; when neither has any it is a draw, which is no win for anybody.
 func (c *caSvc) play(cx *caCtx, mine, theirs []caTeamData, foe caOpp, rng *rand.Rand, h5 bool) (*caDuels, error) {
-	p := &caDuels{}
+	p := &caDuels{replays: map[int]store.Replay{}}
 	face := cx.me.Face
 	for i := 0; i < caTeams && p.wins < 2 && p.loses < 2; i++ {
 		mu, mo := sideUnits(cx.role.RID, cx.role.SrvID, mine[i].Slots, mine[i].FormType, mine[i].ByID, true)
@@ -1038,9 +1204,13 @@ func (c *caSvc) play(cx *caCtx, mine, theirs []caTeamData, foe caOpp, rng *rand.
 			APower: mine[i].Power, BPower: theirs[i].Power, AForm: mine[i].FormType, BForm: theirs[i].FormType, AList: mine[i].Heroes, BList: theirs[i].Heroes, Time: cx.now.Unix()}
 		intro := caIntro(mine[i].FormType, theirs[i].FormType, append(append([]proto.Message{}, mo...), to...), len(mu), cx.role.Name, foe.Name)
 		if rounds != nil {
-			d.Replay = recordReplay(c.st, caCombat, replaySide{RID: cx.role.RID, SrvID: cx.role.SrvID, Name: cx.role.Name, Lev: int64(cx.role.Lev), Face: face, Power: d.APower, Form: d.AForm},
+			replay, err := encodeFightReplay(caCombat, replaySide{RID: cx.role.RID, SrvID: cx.role.SrvID, Name: cx.role.Name, Lev: int64(cx.role.Lev), Face: face, Power: d.APower, Form: d.AForm},
 				replaySide{RID: foe.RID, SrvID: foe.SrvID, Name: foe.Name, Lev: foe.Lev, Face: foe.Face, Power: d.BPower, Form: d.BForm},
-				intro, rounds, ret == 1, cx.now.Unix(), replayDetails{Map: fightMap, Sim: sim})
+				intro, rounds, ret == 1, cx.now.Unix(), replayDetails{Map: fightMap, Sim: sim}, nil)
+			if err != nil {
+				return nil, err
+			}
+			p.replays[i] = replay
 		}
 		p.hurts = append(p.hurts, proto.Message{"round": i + 1, "hurt_statistics": []proto.Message{}})
 		p.duels = append(p.duels, d)
@@ -1091,11 +1261,16 @@ func (c *caSvc) challenge(s *gateway.Session, cx *caCtx, req proto.Message) erro
 	for _, it := range cost {
 		splitGains([]sellGain{{it[0], it[1]}}, 1, spendA, spendI)
 	}
-	if err := c.st.Exchange(cx.role.RID, spendA, spendI, map[int64]int64{}, map[int64]int64{}); err != nil {
-		if errors.Is(err, store.ErrConflict) {
+	// Reject a missing ticket before simulating a fight. The balance is checked
+	// again when the result and its replays are committed.
+	items, err := c.st.RoleItems(cx.role.RID)
+	if err != nil {
+		return err
+	}
+	for id, n := range spendI {
+		if items[id] < n {
 			return refuse("挑战券不足")
 		}
-		return err
 	}
 	rng := c.rng()
 	plan, err := c.play(cx, mine, theirs, *foe, rng, isH5RoleSession(s))
@@ -1144,10 +1319,24 @@ func (c *caSvc) challenge(s *gateway.Session, cx *caCtx, req proto.Message) erro
 	}
 	result25611 := proto.Message{"result": result, "score": me.Score, "get_score": get, "tar_name": opp.Name, "tar_lev": opp.Lev, "tar_face": opp.Face,
 		"face_update_time": 0, "face_file": "", "tar_score": opp.Score, "lose_score": foeLose, "all_hurt_statistics": plan.hurts}
-	if err := s.Send(25606, proto.Message{"code": 1, "msg": ""}); err != nil {
+	if err := c.st.ExchangeAndSave(cx.role.RID, spendA, spendI, nil, nil, func(tx *store.Store) error {
+		for i := range plan.duels {
+			if replay, ok := plan.replays[i]; ok {
+				id, err := tx.AddReplay(replay)
+				if err != nil {
+					return err
+				}
+				plan.duels[i].Replay = id
+			}
+		}
+		return cx.b.save(tx, cx.role.SrvID)
+	}); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return refuse("挑战券不足")
+		}
 		return err
 	}
-	if err := c.st.SaveGlobal(cx.role.SrvID, caModule, cx.b); err != nil {
+	if err := s.Send(25606, proto.Message{"code": 1, "msg": ""}); err != nil {
 		return err
 	}
 	settle := func(s *gateway.Session, _ bool) error {

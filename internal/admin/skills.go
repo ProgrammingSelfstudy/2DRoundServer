@@ -3,6 +3,7 @@ package admin
 import (
 	"errors"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -144,7 +145,30 @@ func (s *Server) setSkillPresentation(w http.ResponseWriter, r *http.Request, p 
 	s.audit(r, p, "skill.presentation", r.PathValue("id"), map[string]any{"revision": revision})
 	writeJSON(w, 200, map[string]any{"revision": revision, "presentation": display})
 }
+
+func writeSkillReplay(w http.ResponseWriter, replay game.SkillReplay) {
+	data, err := replay.ResponseJSON()
+	if err != nil {
+		fail(w, 422, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Write(data)
+}
+
+var skillPreviewSlots = make(chan struct{}, max(1, min(4, runtime.GOMAXPROCS(0)/2)))
+
 func (s *Server) editSkill(w http.ResponseWriter, r *http.Request, p *principal) {
+	if r.URL.Path == "/api/skills/preview" {
+		select {
+		case skillPreviewSlots <- struct{}{}:
+			defer func() { <-skillPreviewSlots }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			fail(w, http.StatusTooManyRequests, "训练场繁忙，请稍后重试")
+			return
+		}
+	}
 	var q skillChange
 	if !decode(w, r, &q) {
 		return
@@ -203,7 +227,7 @@ func (s *Server) editSkill(w http.ResponseWriter, r *http.Request, p *principal)
 			fail(w, 422, err.Error())
 			return
 		}
-		writeJSON(w, 200, report)
+		writeSkillReplay(w, report)
 		return
 	}
 	if q.BID > 0 {
@@ -246,6 +270,10 @@ func (s *Server) editSkill(w http.ResponseWriter, r *http.Request, p *principal)
 			fail(w, 400, "技能 ID 不一致")
 			return
 		}
+		if err := game.ValidateSkillOpening(lib); err != nil {
+			fail(w, 422, err.Error())
+			return
+		}
 		rev, err := s.Store.PublishSkills(q.Revision, lib, p.Admin.Username)
 		if errors.Is(err, store.ErrConflict) {
 			fail(w, 409, "技能配置已更新，请重新载入后再编辑")
@@ -265,7 +293,7 @@ func (s *Server) editSkill(w http.ResponseWriter, r *http.Request, p *principal)
 			fail(w, 422, err.Error())
 			return
 		}
-		writeJSON(w, 200, replay)
+		writeSkillReplay(w, replay)
 		return
 	}
 	writeJSON(w, 200, desc)

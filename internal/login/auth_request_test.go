@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"2droundserver/internal/config"
 	"2droundserver/internal/store"
@@ -23,6 +26,7 @@ func TestAccountAuthTransportsAndNoStore(t *testing.T) {
 	t.Cleanup(func() { st.Close() })
 	var logs bytes.Buffer
 	s := &Server{Store: st, Cfg: config.Default(), Log: log.New(&logs, "", 0)}
+	s.Cfg.LoginHTTP.LegacyQueryCredentials = true
 	handler := s.Handler()
 
 	call := func(method, target, body string, status int) string {
@@ -272,5 +276,93 @@ func TestLoginAdmissionBoundsHashWorkAndAttempts(t *testing.T) {
 	}
 	if take("single-account") {
 		t.Fatal("username quota exceeded")
+	}
+}
+
+func TestNativeBodyCredentialsAndLegacyPolicy(t *testing.T) {
+	s := newTestLogin(t)
+	s.Cfg.LoginHTTP.LegacyQueryCredentials = false
+	h := s.Handler()
+	const path = "/userlogin/userLogins2"
+	if r := recordFormRequest(h, "POST", path, "username=modern-native&password=body-only"); r.Code != 200 || !strings.Contains(r.Body.String(), "code=1") {
+		t.Fatalf("native POST %d", r.Code)
+	}
+	for _, method := range []string{"GET", "POST"} {
+		r := recordFormRequest(h, method, path+"?username=modern-native&password=body-only", "")
+		if r.Code < 400 {
+			t.Fatalf("legacy %s allowed when disabled", method)
+		}
+	}
+}
+
+func TestPasswordLockSharedByLoginAndOrderOwner(t *testing.T) {
+	s := newTestLogin(t)
+	h := s.Handler()
+	const user, good = "lock-owner", "successful-password"
+	hash, err := bcrypt.GenerateFromPassword([]byte(good), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.Store.CreateAccount(platform, user, string(hash), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Store.EnsureServer(s.Cfg.DefaultServer()); err != nil {
+		t.Fatal(err)
+	}
+	role, err := s.Store.CreateRole(a.ID, "symlf_1", "限流测试", 1, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := s.Store.CreatePayOrder(store.PayOrder{OrderNo: "P-LOCK-TEST", RID: role.RID, SrvID: role.SrvID, ChargeID: 4, AmountCents: 3000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const loginPath = "/userlogin/userLogins2"
+	call := func(path, host, pass string) *httptest.ResponseRecorder {
+		key := "username"
+		if path != loginPath {
+			key = "account"
+		}
+		r := httptest.NewRequest("POST", path, strings.NewReader(url.Values{key: {user}, "password": {pass}}.Encode()))
+		r.RemoteAddr = host + ":40001"
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	const first = "192.0.2.1"
+	orderPath := "/pay/order/" + order.OrderNo
+	for range 9 {
+		if w := call(loginPath, first, "incorrect"); w.Code != 200 || w.Body.String() != `{msg="207"}` {
+			t.Fatalf("password failure: %d", w.Code)
+		}
+	}
+	if w := call(orderPath, first, "incorrect"); w.Code != 403 {
+		t.Fatalf("incorrect checkout password: %d", w.Code)
+	}
+	if w := call(loginPath, first, good); w.Code != 429 {
+		t.Fatalf("login failed to enforce shared failure lock: %d", w.Code)
+	}
+	if w := call(orderPath, first, good); w.Code != 429 {
+		t.Fatalf("checkout failed to enforce shared failure lock: %d", w.Code)
+	}
+	if w := call(loginPath, "192.0.2.2", good); w.Code != 200 || !strings.Contains(w.Body.String(), "code=1") {
+		t.Fatal("another address was incorrectly locked")
+	}
+	failureKey := platform + ":" + user + "|" + first
+	failure := s.admission.failures[failureKey]
+	if failure == nil || failure.until.Before(time.Now().Add(14*time.Minute)) {
+		t.Fatal("lock did not survive the short admission window")
+	}
+	failure.until = time.Now().Add(-time.Second)
+	if w := call(loginPath, first, good); w.Code != 200 || !strings.Contains(w.Body.String(), "code=1") {
+		t.Fatal("expired password lock still active")
+	}
+	if w := call(loginPath, first, "incorrect"); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if w := call(orderPath, first, good); w.Code != 200 || s.admission.failures[failureKey] != nil {
+		t.Fatal("successful owner verification did not clear the previous failure")
 	}
 }

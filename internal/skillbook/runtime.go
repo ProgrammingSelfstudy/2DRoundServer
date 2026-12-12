@@ -96,6 +96,8 @@ func (r *Runtime) Values(i int) (int64, map[string]int64) {
 	f := r.b.units[i]
 	return f.hp, r.b.stats(f)
 }
+func (r *Runtime) Exhausted() bool { return r.b.exhausted }
+
 func (r *Runtime) Held(i int) bool { return r.b.units[i].controlled() }
 func (r *Runtime) DebuffCount(i int) int {
 	n := 0

@@ -3,6 +3,7 @@ package game
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"sort"
@@ -167,8 +168,15 @@ type champEvent struct {
 }
 
 type champState struct {
-	Ev   *champEvent
-	Last []champTop
+	source  string
+	replays []champPendingReplay
+	Ev      *champEvent
+	Last    []champTop
+}
+
+type champPendingReplay struct {
+	match  *champMatch
+	replay store.Replay
 }
 
 type champRole struct{ Best int64 }
@@ -193,8 +201,7 @@ type champSvc struct {
 		Min, Max int64
 		Items    [][2]int64
 	}
-	entrants func(srv string, n int) ([]store.ArenaRow, error)
-	cross    bool
+	cross bool
 }
 
 // id is the command this match uses for the canonical (local champion) one.
@@ -211,7 +218,6 @@ func RegisterArenaChampion(r *gateway.Router, db *store.Store, hub *gateway.Hub)
 	c := newChampSvc(db, hub)
 	c.module, c.days, c.startHour, c.startMin = champModule, []time.Weekday{time.Wednesday, time.Saturday}, champStartHour, champStartMin
 	c.awards = champCfg.Awards
-	c.entrants = db.ArenaTop
 	bindAdminGlobal(db, c.module, &c.mu, c)
 	c.register(r)
 	// the original sends the last match's best three with the city (20282); a server that has had no match has none
@@ -273,20 +279,6 @@ func RegisterCrossChampion(r *gateway.Router, db *store.Store, hub *gateway.Hub)
 	c := newChampSvc(db, hub)
 	c.module, c.days, c.startHour, c.startMin = "crosschamp", crossChampDays, crossChampStart, 0
 	c.awards, c.cmds, c.cross = crossChampAwards, crossChampCmds, true
-	c.entrants = func(srv string, n int) ([]store.ArenaRow, error) {
-		b := &caBoard{}
-		if _, err := db.LoadGlobal(srv, caModule, b); err != nil {
-			return nil, err
-		}
-		var rows []store.ArenaRow
-		for _, cr := range b.ranked() {
-			if len(rows) == n {
-				break
-			}
-			rows = append(rows, store.ArenaRow{RID: cr.RID, Score: cr.Score})
-		}
-		return rows, nil
-	}
 	bindAdminGlobal(db, c.module, &c.mu, c)
 	c.register(r)
 	return c
@@ -456,17 +448,38 @@ func champEndShown(t0 int64) int64 {
 
 // load reads the state of a server and brings it up to date. finished is true when the event ended on this call.
 func (c *champSvc) load(srv string, now time.Time) (*champState, bool, error) {
+	for attempt := 0; attempt < 4; attempt++ {
+		stt, finished, err := c.loadOnce(srv, now)
+		if !errors.Is(err, store.ErrGlobalChanged) {
+			return stt, finished, err
+		}
+	}
+	return nil, false, store.ErrGlobalChanged
+}
+
+func (c *champSvc) snapshot(srv string) (*champState, error) {
 	stt := &champState{}
-	if _, err := c.st.LoadGlobal(srv, c.module, stt); err != nil {
+	var err error
+	stt.source, err = c.st.LoadGlobalSnapshot(srv, c.module, stt)
+	return stt, err
+}
+
+func (c *champSvc) loadOnce(srv string, now time.Time) (*champState, bool, error) {
+	stt, err := c.snapshot(srv)
+	if err != nil {
 		return nil, false, err
 	}
 	dirty, finished := false, false
 	last, _ := c.eventAt(now)
-	if last != 0 && now.Unix() <= last+champLength()+champGrace && (stt.Ev == nil || stt.Ev.T0 != last) {
+	if last != 0 && now.Unix() <= last+champLength()+champGrace && (stt.Ev == nil || stt.Ev.T0 < last) {
 		if stt.Ev != nil && !stt.Ev.Done && !stt.Ev.Skip {
 			if _, err := c.advance(srv, stt, time.Unix(1<<40, 0)); err != nil {
 				return nil, false, err
 			}
+		}
+		// Another owner may already have settled the old event and opened a later one.
+		if stt.Ev != nil && stt.Ev.T0 >= last {
+			return stt, false, nil
 		}
 		ev, err := c.newEvent(srv, last)
 		if err != nil {
@@ -481,26 +494,48 @@ func (c *champSvc) load(srv string, now time.Time) (*champState, bool, error) {
 			return nil, false, err
 		}
 		dirty = dirty || d
-		finished = !was && ev.Done
+		finished = !was && stt.Ev != nil && stt.Ev.T0 == ev.T0 && stt.Ev.Done
 	}
-	if dirty {
-		if err := c.st.SaveGlobal(srv, c.module, stt); err != nil {
+	if dirty && !finished { // finish persisted the final state together with its awards.
+		if err := c.save(srv, stt); err != nil {
 			return nil, false, err
 		}
 	}
 	return stt, finished, nil
 }
 
+// The cross match takes entrants from the arena season ending the previous
+// evening. An idle realm can still be holding scores from an earlier week.
+func (c *champSvc) entrants(srv string, t0 int64, n int) ([]store.ArenaRow, error) {
+	if !c.cross {
+		return c.st.ArenaTop(srv, n)
+	}
+	b, err := (&caSvc{st: c.st}).board(srv, time.Unix(t0, 0))
+	if err != nil {
+		return nil, err
+	}
+	var rows []store.ArenaRow
+	for _, r := range b.ranked() {
+		if len(rows) == n {
+			break
+		}
+		if r.SrvID == srv {
+			rows = append(rows, store.ArenaRow{RID: r.RID, Score: r.Score})
+		}
+	}
+	return rows, nil
+}
+
 // newEvent picks the 128: the best of the arena, then robots copying them.
 func (c *champSvc) newEvent(srv string, t0 int64) (*champEvent, error) {
 	ev := &champEvent{Key: dayKey(time.Unix(t0, 0)), T0: t0, Bets: map[int64][]champBet{}, Chips: map[int64]*champChips{}, Seen: map[int64]bool{}}
-	rows, err := c.entrants(srv, champSize)
+	rows, err := c.entrants(srv, t0, champSize)
 	if err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
 		role, err := c.st.RoleByID(row.RID)
-		if err != nil || role.Status != 1 {
+		if err != nil || role.Status != 1 || role.SrvID != srv {
 			continue
 		}
 		o, ok, err := oppFromRoleKind(c.st, role, row.Score, champKind)
@@ -561,12 +596,19 @@ func (c *champSvc) advance(srv string, stt *champState, now time.Time) (bool, er
 		}
 		lock := start + c.readyOf(i)
 		if now.Unix() >= lock && !ev.Locked[i] {
-			c.duels(ev, i, min(now.Unix(), end))
+			c.duels(stt, i, min(now.Unix(), end))
 			ev.Locked[i], changed = true, true
 		}
 		if now.Unix() >= end && !ev.Applied[i] {
 			c.apply(ev, i)
 			ev.Applied[i], changed = true, true
+		}
+		// Catch-up can span the whole tournament. Keep at most one round of
+		// replay payloads in memory while committing its corresponding state.
+		if i < champRounds-1 && len(stt.replays) > 0 {
+			if err := c.save(srv, stt); err != nil {
+				return changed, err
+			}
 		}
 	}
 	if ev.Applied[champRounds-1] && !ev.Done {
@@ -752,7 +794,8 @@ func (c *champSvc) refresh(e *champEntrant) {
 
 // duels settles every match of a round: a match with a real role is fought for real and kept as a replay, the others
 // are decided by the powers.
-func (c *champSvc) duels(ev *champEvent, i int, now int64) {
+func (c *champSvc) duels(stt *champState, i int, now int64) {
+	ev := stt.Ev
 	for j := range ev.Rounds[i] {
 		m := &ev.Rounds[i][j]
 		rng := rand.New(rand.NewSource(ev.T0*131 + int64(i)*997 + int64(j)))
@@ -772,7 +815,7 @@ func (c *champSvc) duels(ev *champEvent, i int, now int64) {
 		case len(b.Lineup) == 0:
 			m.Ret = 1
 		case !a.Robot || !b.Robot:
-			if !c.fight(m, a, b, rng, now) {
+			if !c.fight(stt, m, a, b, rng, now) {
 				m.Ret = c.roll(a, b, rng)
 			}
 		default:
@@ -791,7 +834,7 @@ func (c *champSvc) roll(a, b *champEntrant, rng *rand.Rand) int64 {
 }
 
 // fight plays a match with the fight service and keeps the replay.
-func (c *champSvc) fight(m *champMatch, a, b *champEntrant, rng *rand.Rand, now int64) bool {
+func (c *champSvc) fight(stt *champState, m *champMatch, a, b *champEntrant, rng *rand.Rand, now int64) bool {
 	as, af, aby, err := a.fighters(c.st)
 	if err != nil {
 		return false
@@ -847,9 +890,12 @@ func (c *champSvc) fight(m *champMatch, a, b *champEntrant, rng *rand.Rand, now 
 	if won {
 		m.Ret = 1
 	}
-	m.Replay = recordReplay(c.st, combat, replaySide{RID: a.RID, SrvID: a.SrvID, Name: a.Name, Lev: a.Lev, Face: a.Face, Power: a.Power, Form: af},
+	replay, err := encodeFightReplay(combat, replaySide{RID: a.RID, SrvID: a.SrvID, Name: a.Name, Lev: a.Lev, Face: a.Face, Power: a.Power, Form: af},
 		replaySide{RID: b.RID, SrvID: b.SrvID, Name: b.Name, Lev: b.Lev, Face: b.Face, Power: b.Power, Form: bf},
-		intro, rounds, won, now, replayDetails{Map: fightMap, Stage: stage, Sim: sim})
+		intro, rounds, won, now, replayDetails{Map: fightMap, Stage: stage, Sim: sim}, nil)
+	if err == nil {
+		stt.replays = append(stt.replays, champPendingReplay{m, replay})
+	}
 	return true
 }
 
@@ -941,6 +987,21 @@ func (ev *champEvent) chipsOf(rid int64) *champChips {
 
 // finish ends the event: final places, the statues, and the rewards by mail.
 func (c *champSvc) finish(srv string, stt *champState) error {
+	applied, err := c.st.SettleEventOnce(srv, c.module, stt.Ev.T0, func(tx *store.Store) error {
+		return c.finishAwards(tx, srv, stt)
+	})
+	if err != nil || applied {
+		return err
+	}
+	settled, err := c.snapshot(srv)
+	if err != nil {
+		return err
+	}
+	*stt = *settled
+	return nil
+}
+
+func (c *champSvc) finishAwards(tx *store.Store, srv string, stt *champState) error {
 	ev := stt.Ev
 	// the winner of the final is first and the loser second; rerank left the winner at 1 and the loser out at 2
 	order := make([]int, len(ev.Entries))
@@ -972,20 +1033,20 @@ func (c *champSvc) finish(srv string, stt *champState) error {
 		m := store.Mail{SrvID: srv, Subject: "冠军赛奖励", Content: "本次冠军赛你的最终名次是第" + itoa64(e.Rank) + "名，这是名次奖励和竞猜币换成的竞技声望。",
 			FromName: "冠军赛", CreatedBy: c.module, Attachments: attachmentsOf(items)}
 		if len(m.Attachments) > 0 {
-			if _, err := c.st.CreateMail(m, []int64{e.RID}); err != nil {
+			if err := tx.DeliverEventMail(m, ev.T0, e.RID, "rank"); err != nil {
 				return err
 			}
 		}
 		if !c.cross {
-			growChampion(c.st, e.RID, e.Rank, time.Now().Unix())
+			growChampion(tx, e.RID, e.Rank, time.Now().Unix())
 		}
 		role := &champRole{}
-		if _, err := c.st.LoadState(e.RID, c.module, role); err != nil {
+		if _, err := tx.LoadState(e.RID, c.module, role); err != nil {
 			return err
 		}
 		if role.Best == 0 || e.Rank < role.Best {
 			role.Best = e.Rank
-			if err := c.st.SaveState(e.RID, c.module, role); err != nil {
+			if err := tx.SaveState(e.RID, c.module, role); err != nil {
 				return err
 			}
 		}
@@ -996,13 +1057,13 @@ func (c *champSvc) finish(srv string, stt *champState) error {
 		}
 		m := store.Mail{SrvID: srv, Subject: "冠军赛竞猜奖励", Content: "冠军赛结束了，你的竞猜币已换成竞技声望。", FromName: "冠军赛", CreatedBy: c.module,
 			Attachments: attachmentsOf([][2]int64{{8, ch.Have}})}
-		if _, err := c.st.CreateMail(m, []int64{rid}); err != nil {
+		if err := tx.DeliverEventMail(m, ev.T0, rid, "bet"); err != nil {
 			return err
 		}
 		ch.Have = 0
 	}
 	ev.Done = true
-	return nil
+	return c.persist(tx, srv, stt)
 }
 
 // Register the persisted state without loading or changing gameplay data.

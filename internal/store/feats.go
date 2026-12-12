@@ -2,19 +2,22 @@ package store
 
 // AddCounter adds n to a cumulative counter and returns its new value.
 func (s *Store) AddCounter(rid int64, key string, n int64) (int64, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO counters(rid,key,val) VALUES(?,?,?) ON CONFLICT(rid,key) DO UPDATE SET val=val+excluded.val`, rid, key, n); err != nil {
-		return 0, err
-	}
 	var v int64
-	if err := tx.QueryRow(`SELECT val FROM counters WHERE rid=? AND key=?`, rid, key).Scan(&v); err != nil {
-		return 0, err
+	err := s.db.QueryRow(`INSERT INTO counters(rid,key,val) VALUES(?,?,?)
+		ON CONFLICT(rid,key) DO UPDATE SET val=val+excluded.val RETURNING val`, rid, key, n).Scan(&v)
+	return v, err
+}
+
+// ClaimCounter sets a previously unused counter. Its primary key also serializes
+// simultaneous claims from two processes.
+func (s *Store) ClaimCounter(rid int64, key string) (bool, error) {
+	res, err := s.db.Exec(`INSERT INTO counters(rid,key,val) VALUES(?,?,1)
+		ON CONFLICT(rid,key) DO UPDATE SET val=1 WHERE counters.val=0`, rid, key)
+	if err != nil {
+		return false, err
 	}
-	return v, tx.Commit()
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // Counter reads a counter (0 when never counted).

@@ -87,6 +87,7 @@ func TestWebUIAllowsConfiguredGameFrame(t *testing.T) {
 		{"http://127.0.0.1:8793/play?mode=h5", "http://127.0.0.1:8793"},
 		{"https://play.example.org/v1/", "https://play.example.org"},
 		{"https://*.example.org", ""},
+		{"http://play.example.org", ""},
 		{"https://user@play.example.org", ""},
 		{"", ""},
 	} {

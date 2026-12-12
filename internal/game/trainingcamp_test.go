@@ -41,6 +41,14 @@ func TestTrainingcampLessons(t *testing.T) {
 	if r := c.waitFor(27601); r.Int("flag") != 0 {
 		t.Fatalf("stranger: %v", r)
 	}
+	for _, pos := range []int{1, formMaxPos + 1} {
+		bad := campTeam(1, 96011, 96012)
+		bad.Arr("pos_info")[1]["pos"] = pos
+		c.send(27601, bad)
+		if result := c.waitFor(27601); result.Int("flag") != 0 {
+			t.Fatalf("invalid cell %d accepted: %v", pos, result)
+		}
+	}
 	c.send(27601, campTeam(1, 96011, 96012, 96013))
 	if r := c.waitFor(27601); r.Int("flag") != 1 {
 		t.Fatalf("27601: %v", r)

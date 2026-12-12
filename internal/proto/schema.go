@@ -93,6 +93,7 @@ func LoadSchema() (*Schema, error) {
 		}
 		registerH5Shop(s)
 		registerH5GuildSchema(s)
+		registerTicketPages(s)
 		schema = s
 	})
 	return schema, schemaErr

@@ -261,3 +261,37 @@ func TestCreateMailValidation(t *testing.T) {
 		t.Fatalf("partial mail left behind: %+v", l)
 	}
 }
+
+func TestDeliveredMailExpiresAtClaimForDirectAndBroadcast(t *testing.T) {
+	e := newMailEnv(t)
+	for _, scope := range []string{MailDirect, MailBroadcast} {
+		recipients := []int64{e.a.RID}
+		if scope == MailBroadcast {
+			recipients = nil
+		}
+		m, err := e.s.CreateMail(Mail{Scope: scope, Subject: "expires", ExpireAt: e.clock.Unix() + 5, Attachments: []Attachment{gold(11)}}, recipients)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if list, err := e.s.MailsForRole(e.a); err != nil || len(list) != 1 {
+			t.Fatalf("delivery %s: %v %v", scope, list, err)
+		}
+		e.advance(5 * time.Second)
+		if _, err := e.s.MailForRole(e.a.RID, m.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expired detail: %v", err)
+		}
+		if _, err := e.s.MarkMailRead(e.a.RID, m.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expired read: %v", err)
+		}
+		if _, _, err := e.s.ClaimMail(e.a.RID, m.ID); err == nil {
+			t.Fatal("expired mail claimed")
+		}
+		if got, err := e.s.ClaimAllMails(e.a); err != nil || len(got) != 0 {
+			t.Fatalf("expired batch: %v %v", got, err)
+		}
+	}
+	assets, err := e.s.RoleAssets(e.a.RID)
+	if err != nil || assets[3] != 0 {
+		t.Fatalf("expired credit: %v %v", assets, err)
+	}
+}

@@ -3,6 +3,7 @@ package game
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"sort"
 	"time"
 
@@ -68,19 +69,21 @@ func (c *leConf) boss(round, diff, order int64) leBoss {
 func leTier(cleared int64) int64 { return min(3, cleared/leAreaSize) }
 
 type leState struct {
-	Week    int64
-	Day     int64
-	Diff    int64
-	Order   int64 // the level to fight next (leFullClear when all are cleared)
-	Left    int64 // hp left of that level's boss (0 = untouched)
-	Count   int64 // attempts left today
-	Buy     int64 // attempts bought today
-	Fights  int64 // fights this week
-	Bosses  int64 // bosses beaten this week
-	Claimed bool  // the box of the week taken
-	Used    map[int64]int64
-	Engaged bool // the first difficulty is picked
-	Round   int64
+	activityProgress
+	weekMail *store.Mail
+	Week     int64
+	Day      int64
+	Diff     int64
+	Order    int64 // the level to fight next (leFullClear when all are cleared)
+	Left     int64 // hp left of that level's boss (0 = untouched)
+	Count    int64 // attempts left today
+	Buy      int64 // attempts bought today
+	Fights   int64 // fights this week
+	Bosses   int64 // bosses beaten this week
+	Claimed  bool  // the box of the week taken
+	Used     map[int64]int64
+	Engaged  bool // the first difficulty is picked
+	Round    int64
 }
 
 type leSvc struct {
@@ -118,9 +121,7 @@ func (l *leSvc) roll(role *store.Role, st *leState, now time.Time) error {
 				reward := leCfg.Rewards[min(st.Diff, int64(len(leCfg.Rewards)))-1][tier-1].Reward
 				m := store.Mail{SrvID: role.SrvID, Subject: "试炼之境结算奖励", Content: "上一期试炼之境你通关了" + itoa64(cleared) + "关，这是结算奖励。",
 					FromName: "试炼之境", CreatedBy: "limitexercise", Attachments: attachmentsOf(ptPairs(reward))}
-				if _, err := l.st.CreateMail(m, []int64{role.RID}); err != nil {
-					return err
-				}
+				st.weekMail = &m
 			}
 			switch {
 			case cleared >= leLevels:
@@ -164,17 +165,25 @@ func (l *leSvc) with(s *gateway.Session, fn func(role *store.Role, st *leState) 
 	if fresh, err := l.st.RoleByID(role.RID); err == nil {
 		role = fresh
 	}
-	st := &leState{}
-	if _, err := l.st.LoadState(role.RID, leModule, st); err != nil {
+	st := &leState{activityProgress: activityProgress{module: leModule}}
+	if err := st.load(l.st, role.RID, st); err != nil {
 		return err
 	}
-	if err := l.roll(role, st, s.Now()); err != nil {
-		return err
+	now := s.Now()
+	week := homeWeek(now)
+	if st.Week != week || st.Day != dayKey(now) || st.Round != leRound(week) {
+		if err := l.roll(role, st, now); err != nil {
+			return err
+		}
+		change := store.ModuleStateChange{}
+		if mail := st.weekMail; mail != nil {
+			change.After = func(tx *store.Store) error { _, err := tx.CreateMail(*mail, []int64{role.RID}); return err }
+		}
+		if err := st.commit(l.st, role.RID, st, change); err != nil {
+			return err
+		}
 	}
-	if err := fn(role, st); err != nil {
-		return err
-	}
-	return l.st.SaveState(role.RID, leModule, st)
+	return fn(role, st)
 }
 
 func leHP(st *leState) int64 {
@@ -221,11 +230,14 @@ func (l *leSvc) buy(s *gateway.Session, _ proto.Message) error {
 		if st.Buy >= leCfg.num("fight_buy_max_count") {
 			return refuse("已达今日购买最大值")
 		}
-		if err := l.st.Exchange(role.RID, map[int64]int64{3: leCfg.num("action_num_espensive")}, map[int64]int64{}, map[int64]int64{}, map[int64]int64{}); err != nil {
-			return refuse("钻石不足")
-		}
 		st.Buy++
 		st.Count++
+		if err := st.commit(l.st, role.RID, st, store.ModuleStateChange{SpendAssets: map[int64]int64{3: leCfg.num("action_num_espensive")}}); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return refuse("钻石不足或次数已变更")
+			}
+			return err
+		}
 		if err := sendAssets(s, l.st, role.RID); err != nil {
 			return err
 		}
@@ -245,10 +257,10 @@ func (l *leSvc) box(s *gateway.Session, _ proto.Message) error {
 		}
 		ga, gi := map[int64]int64{}, map[int64]int64{}
 		splitGains(guildGains(ptPairs(leCfg.Rewards[min(st.Diff, int64(len(leCfg.Rewards)))-1][leTier(leLevels)-1].Reward)), 1, ga, gi)
-		if err := l.st.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
+		st.Claimed = true
+		if err := st.commit(l.st, role.RID, st, store.ModuleStateChange{GainAssets: ga, GainItems: gi}); err != nil {
 			return err
 		}
-		st.Claimed = true
 		if err := sendAssets(s, l.st, role.RID); err != nil {
 			return err
 		}
@@ -324,11 +336,14 @@ func (l *leSvc) fight(s *gateway.Session, _ proto.Message) error {
 			"string_ext_args": []proto.Message{}, "a_object_num": len(team), "actor_role_name": role.Name, "target_role_name": boss.Name,
 			"suppress": 0, "halo_list": []proto.Message{}, "hallows_list": []proto.Message{{"group": 1, "max": 3, "val": 0}, {"group": 2, "max": 3, "val": 0}},
 		}
+		st.Count--
+		st.Fights++
+		if err := st.commit(l.st, role.RID, st, store.ModuleStateChange{}); err != nil {
+			return err
+		}
 		if err := s.Send(25413, proto.Message{"code": 1, "msg": ""}); err != nil {
 			return err
 		}
-		st.Count--
-		st.Fights++
 		return l.fights.begin(s, role, combatLE, intro, rounds, damage >= hp, func(s *gateway.Session, _ bool) error {
 			return l.settle(s, order, damage, form.Slots)
 		})
@@ -356,6 +371,9 @@ func (l *leSvc) settle(s *gateway.Session, order, damage int64, slots []store.Fo
 			}
 		} else {
 			st.Left = hp - damage
+		}
+		if err := st.commit(l.st, role.RID, st, store.ModuleStateChange{}); err != nil {
+			return err
 		}
 		result := int64(2)
 		if won {

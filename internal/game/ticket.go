@@ -2,6 +2,7 @@ package game
 
 import (
 	"errors"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -83,21 +84,12 @@ func RegisterTicket(r *gateway.Router, st *store.Store) {
 		if msg := ticketAttachmentError(phone, email, phoneInfo); msg != "" {
 			return reply(0, msg)
 		}
-		mine, err := st.TicketsOf(role.RID)
-		if err != nil {
-			return err
-		}
-		open := 0
-		for _, t := range mine {
-			if t.State == store.TicketFiled {
-				open++
-			}
-		}
-		if open >= ticketMaxOpen {
+		var err error
+		id, err = st.FileTicketWithLimit(store.Ticket{RID: role.RID, SrvID: role.SrvID, IssueType: int(req.Int("issue_type")), Title: title,
+			Phone: phone, Email: email, PhoneInfo: phoneInfo}, content, now, ticketMaxOpen)
+		if errors.Is(err, store.ErrConflict) {
 			return reply(0, "还有未回复的问题，请稍后再提交")
 		}
-		id, err = st.FileTicket(store.Ticket{RID: role.RID, SrvID: role.SrvID, IssueType: int(req.Int("issue_type")), Title: title,
-			Phone: phone, Email: email, PhoneInfo: phoneInfo}, content, now)
 		if err != nil {
 			return err
 		}
@@ -123,64 +115,152 @@ func RegisterTicket(r *gateway.Router, st *store.Store) {
 		}
 		return s.Send(10811, proto.Message{"code": 1, "msg": "感谢您的评价"})
 	})
-	r.Handle(10813, func(s *gateway.Session, _ proto.Message) error {
-		role := s.Role()
-		if role == nil {
-			return nil
-		}
-		mine, err := st.TicketsOf(role.RID)
-		if err != nil {
-			return err
-		}
-		out := []proto.Message{}
-		for _, t := range mine {
-			m := ticketLine(t)
-			msgs, err := st.TicketMsgs(t.ID)
-			if err != nil {
-				return err
+	for _, cmd := range []uint16{10813, proto.TicketListPage} {
+		r.Handle(cmd, func(s *gateway.Session, req proto.Message) error {
+			if s.Role() == nil {
+				return nil
 			}
-			m["title"], m["content"] = t.Title, ""
-			if len(msgs) > 0 {
-				m["content"] = msgs[0].Content
+			return sendTicketList(s, st, cmd, s.Role().RID, req.Int("before_id"))
+		})
+	}
+	for _, cmd := range []uint16{10814, proto.TicketHistoryPage} {
+		r.Handle(cmd, func(s *gateway.Session, req proto.Message) error {
+			if s.Role() == nil {
+				return nil
 			}
-			out = append(out, m)
+			return sendTicketHistory(s, st, cmd, s.Role().RID, req)
+		})
+	}
+}
+
+const ticketPageRows = 100
+const ticketFragmentBytes = 8000 // also accommodates historical messages longer than current authoring limits
+
+// fitTicketPage selects the largest prefix the connection can encode in one frame.
+// The small bounded candidate set is already sorted by its stable database cursor.
+func fitTicketPage(s *gateway.Session, cmd uint16, n int, page func(int) proto.Message) int {
+	return sort.Search(n, func(i int) bool { return !s.FitsReply(cmd, page(i+1)) })
+}
+
+func sendTicketList(s *gateway.Session, st *store.Store, cmd uint16, rid, before int64) error {
+	stringLimit, arrayLimit := s.ReplyFieldLimits()
+	var lines []proto.Message
+	var rows []store.TicketSummary
+	page := func(n int) proto.Message {
+		next := int64(0)
+		if n > 0 && n < len(rows) {
+			next = rows[n-1].ID
 		}
-		return s.Send(10813, proto.Message{"feedback_logs": out})
-	})
-	r.Handle(10814, func(s *gateway.Session, req proto.Message) error {
-		role := s.Role()
-		if role == nil {
-			return nil
-		}
-		t, err := st.TicketByID(req.Int("id"))
-		if errors.Is(err, store.ErrNotFound) || (err == nil && t.RID != role.RID) {
-			return nil
-		}
+		return proto.Message{"feedback_logs": lines[:n], "next_id": next}
+	}
+	for {
+		batch, err := st.TicketSummaries(rid, before, ticketPageRows+1)
 		if err != nil {
 			return err
 		}
-		msgs, err := st.TicketMsgs(t.ID)
-		if err != nil {
-			return err
+		rows = append(rows, batch...)
+		for _, t := range batch {
+			m := ticketLine(t.Ticket)
+			m["title"], m["content"] = store.TicketPrefix(t.Title, stringLimit), store.TicketPrefix(t.First, stringLimit)
+			lines = append(lines, m)
 		}
-		if err := st.ReadTicket(role.RID, t.ID); err != nil {
-			return err
+		n := len(batch)
+		if cmd == proto.TicketListPage || n <= ticketPageRows || len(lines) >= arrayLimit || !s.FitsReply(cmd, page(len(lines))) {
+			total := min(len(lines), arrayLimit)
+			if cmd == proto.TicketListPage {
+				total = min(total, ticketPageRows)
+			}
+			return s.Send(cmd, page(fitTicketPage(s, cmd, total, page)))
 		}
-		t.Read = true
-		out := ticketLine(*t)
-		out["title"], out["content"] = t.Title, ""
-		qs, as := []proto.Message{}, []proto.Message{}
-		for _, m := range msgs {
-			if m.Kind == 1 {
-				if len(qs) == 0 {
-					out["content"] = m.Content
+		before = rows[len(rows)-1].ID
+	}
+
+}
+
+func sendTicketHistory(s *gateway.Session, st *store.Store, cmd uint16, rid int64, req proto.Message) error {
+	id, after, offset := req.Int("id"), req.Int("after_id"), req.Int("offset")
+	t, err := st.TicketSummaryFor(rid, id)
+	if errors.Is(err, store.ErrNotFound) {
+		if cmd == proto.TicketHistoryPage {
+			return s.Send(cmd, proto.Message{"id": id})
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	legacy := cmd == 10814
+	stringLimit, arrayLimit := s.ReplyFieldLimits()
+	t.Title, t.First = store.TicketPrefix(t.Title, stringLimit), store.TicketPrefix(t.First, stringLimit)
+	var rows []store.TicketFragment
+	page := func(n int) proto.Message {
+		if legacy {
+			out := ticketLine(t.Ticket)
+			out["status2"], out["title"], out["content"] = 1, t.Title, t.First
+			var questions, answers []proto.Message
+			for i := n - 1; i >= 0; i-- {
+				row := rows[i]
+				if row.Kind == 1 {
+					questions = append(questions, proto.Message{"questions_timer": row.At, "questions_content": row.Content})
+				} else {
+					answers = append(answers, proto.Message{"answer_timer": row.At, "answer_content": row.Content})
 				}
-				qs = append(qs, proto.Message{"questions_timer": m.At, "questions_content": m.Content})
-			} else {
-				as = append(as, proto.Message{"answer_timer": m.At, "answer_content": m.Content})
+			}
+			out["questions_lists"], out["answer_lists"] = questions, answers
+			return out
+		}
+		out := proto.Message{"id": id}
+		var messages []proto.Message
+		for _, row := range rows[:n] {
+			messages = append(messages, proto.Message{"id": row.ID, "at": row.At, "kind": row.Kind, "content": row.Content})
+		}
+		out["messages"] = messages
+		if n > 0 {
+			last := rows[n-1]
+			if last.MoreText {
+				next := int64(len(last.Content))
+				if last.ID == after {
+					next += offset
+				}
+				out["next_id"], out["next_offset"] = last.ID, next
+			} else if n < len(rows) {
+				out["next_id"] = last.ID
 			}
 		}
-		out["questions_lists"], out["answer_lists"] = qs, as
-		return s.Send(10814, out)
-	})
+		return out
+	}
+	cursor := after
+	for {
+		batch, err := st.TicketFragments(rid, id, cursor, offset, legacy, ticketPageRows+1, min(ticketFragmentBytes, stringLimit))
+		if err != nil {
+			return err
+		}
+		rows = append(rows, batch...)
+		if !legacy || len(batch) <= ticketPageRows || len(rows) >= arrayLimit || !s.FitsReply(cmd, page(len(rows))) {
+			break
+		}
+		cursor = rows[len(rows)-1].ID
+	}
+	total := min(len(rows), arrayLimit)
+	if !legacy {
+		total = min(total, ticketPageRows)
+		for i, row := range rows[:total] {
+			if row.MoreText {
+				total = i + 1
+				break
+			}
+		}
+	}
+	n := fitTicketPage(s, cmd, total, page)
+	msg := page(n)
+	if n > 0 && (legacy || msg.Int("next_id") == 0) {
+		last := rows[n-1].ID
+		if legacy {
+			last = rows[0].ID
+		}
+		if err := st.ReadTicketThrough(rid, id, last); err != nil {
+			return err
+		}
+	}
+	return s.Send(cmd, msg)
 }

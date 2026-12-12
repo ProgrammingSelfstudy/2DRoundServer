@@ -141,3 +141,20 @@ func TestRegistryRequiresExactScopePrefixSourcesAndMetadata(t *testing.T) {
 		t.Fatalf("new literal must fail: %v", err)
 	}
 }
+
+func TestScanTracksSharedActivityCommit(t *testing.T) {
+	i, err := Scan(fixture(t, `
+type progress struct { module string }
+type stage struct { progress }
+const campModule="camp"
+const trialModule="trial"
+func start(){a:=stage{progress:progress{module:campModule}};b:=stage{progress:progress{module:trialModule}};_,_=a,b}
+func (p *progress) commit(){db.CommitModuleState(p.module,change)}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(i.Modules) != 2 || i.Modules[0].Key != "camp" || i.Modules[1].Key != "trial" {
+		t.Fatalf("shared transaction coverage: %+v", i.Modules)
+	}
+}

@@ -381,11 +381,17 @@ func previewTeams(lib *skillbook.Library, t PreviewTraining, seed int64) (SkillR
 		return SkillReplay{}, err
 	}
 	r := a.run(q, lib, true)
+	if a.f.book != nil && a.f.book.runtime.Exhausted() {
+		return SkillReplay{}, fmt.Errorf("技能施放或战斗事件超过单场预算")
+	}
 	for _, m := range a.members {
 		for _, id := range m.ids {
 			source := teamSource{m.u.pos, id}
 			other := fresh(source)
 			off := other.run(q, lib, false)
+			if other.f.book != nil && other.f.book.runtime.Exhausted() {
+				return SkillReplay{}, fmt.Errorf("技能施放或战斗事件超过单场预算")
+			}
 			tr := teamTrace{Owner: m.u.pos, Skill: id, Name: a.skillName(m.u, id), Events: m.logs[id]}
 			for i, v := range r.Team.Members {
 				j := off.Team.Members[i]
@@ -514,7 +520,9 @@ func (a *teamArena) run(q TeamAction, lib *skillbook.Library, commit bool) Skill
 	r.Statistics.castHits(objects, a.plays, q.Actor, q.Skill)
 	if commit {
 		r.Buffs = lib.BuffNames()
-		r.Snapshot = a.persist()
+		if a.f.book == nil || !a.f.book.runtime.Exhausted() {
+			r.Snapshot = a.persist()
+		}
 		r.StateHealth = a.state.Health
 	}
 	return r

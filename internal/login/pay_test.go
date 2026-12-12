@@ -2,17 +2,35 @@ package login
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"2droundserver/internal/game"
 	"2droundserver/internal/store"
 )
+
+func checkoutParts(t *testing.T, loc string) (string, string) {
+	t.Helper()
+	path, access, ok := strings.Cut(loc, "#")
+	if !ok || access == "" {
+		t.Fatal("checkout link missing private access")
+	}
+	return strings.TrimPrefix(path, "/pay/order/"), access
+}
+func checkoutResponse(t *testing.T, handler http.Handler, loc string) (int, string) {
+	no, access := checkoutParts(t, loc)
+	out := recordFormRequest(handler, "POST", "/pay/order/"+no, url.Values{"access": {access}}.Encode())
+	return out.Code, out.Body.String()
+}
 
 func TestPayPages(t *testing.T) {
 	s, ts := newTestServer(t)
@@ -45,12 +63,19 @@ func TestPayPages(t *testing.T) {
 	if resp.StatusCode != http.StatusFound || !strings.HasPrefix(loc, "/pay/order/P") {
 		t.Fatalf("start: %d %q", resp.StatusCode, loc)
 	}
-	code, body := get(t, "GET", ts.URL+loc)
+	code, body := checkoutResponse(t, s.Handler(), loc)
 	if code != 200 || !strings.Contains(body, "¥38") || !strings.Contains(body, klb.Name) || !strings.Contains(body, "付款人") || !strings.Contains(body, png) || !strings.Contains(body, "备注订单号") || !strings.Contains(body, "等待付款") {
 		t.Fatalf("order page: %d %s", code, body)
 	}
-	no := strings.TrimPrefix(loc, "/pay/order/")
-	if _, body := get(t, "GET", ts.URL+"/pay/status/"+no); !strings.Contains(body, `"status":0`) {
+	no, access := checkoutParts(t, loc)
+	status := func() string {
+		r := httptest.NewRequest("GET", "/pay/status/"+no, nil)
+		r.Header.Set("X-Order-Access", access)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w.Body.String()
+	}
+	if body := status(); !strings.Contains(body, `"status":0`) {
 		t.Fatalf("status: %s", body)
 	}
 	// the price is the table's, not the call's; a product nobody delivers, a missing role and junk are refused
@@ -68,7 +93,9 @@ func TestPayPages(t *testing.T) {
 	// a payment screenshot: only images, size capped, kept for the operator, and refused once the order is done
 	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
 	post := func(body []byte) int {
-		resp, err := http.Post(ts.URL+"/pay/proof/"+no, "application/octet-stream", bytes.NewReader(body))
+		req, _ := http.NewRequest("POST", ts.URL+"/pay/proof/"+no, bytes.NewReader(body))
+		req.Header.Set("X-Order-Access", access)
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,24 +118,24 @@ func TestPayPages(t *testing.T) {
 	if o, _ := s.Store.PayOrderByNo(no); o.ProofAt == 0 {
 		t.Fatal("proof_at not set")
 	}
-	if _, body := get(t, "GET", ts.URL+loc); !strings.Contains(body, "已上传，等待客服核对") {
+	if _, body := checkoutResponse(t, s.Handler(), loc); !strings.Contains(body, "已上传，等待客服核对") {
 		t.Fatalf("page does not show the proof: %s", body)
 	}
 	// once confirmed the page and the status say so, and the QR codes are gone
 	if _, err := game.ConfirmChargeOrder(s.Store, no, "t", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, body := get(t, "GET", ts.URL+"/pay/status/"+no); !strings.Contains(body, `"status":1`) {
+	if body := status(); !strings.Contains(body, `"status":1`) {
 		t.Fatalf("status after: %s", body)
 	}
-	if _, body := get(t, "GET", ts.URL+loc); !strings.Contains(body, "已到账") || strings.Contains(body, png) {
+	if _, body := checkoutResponse(t, s.Handler(), loc); !strings.Contains(body, "已到账") || strings.Contains(body, png) {
 		t.Fatalf("page after: %s", body)
 	}
 	if c := post(pngBytes); c != http.StatusConflict {
 		t.Fatalf("proof after confirm: %d", c)
 	}
-	if code, _ := get(t, "GET", ts.URL+"/pay/order/nope"); code != 404 {
-		t.Fatalf("unknown order: %d", code)
+	if code, _ := get(t, "GET", ts.URL+"/pay/order/nope"); code != 200 {
+		t.Fatalf("anonymous requests must receive the same verification form: %d", code)
 	}
 }
 
@@ -143,15 +170,19 @@ func TestManualPayStartUsesCatalogPrice(t *testing.T) {
 		if start.Code != http.StatusFound || !strings.HasPrefix(location, "/pay/order/P") {
 			t.Fatalf("start %d: %d %q", product.id, start.Code, location)
 		}
-		no := strings.TrimPrefix(location, "/pay/order/")
+		no, access := checkoutParts(t, location)
 		o, err := s.Store.PayOrderByNo(no)
 		if err != nil || o.RID != role.RID || o.ChargeID != product.id || o.AmountCents != product.cents || o.Status != store.PayWaiting {
 			t.Fatalf("new manual order: %+v, %v", o, err)
 		}
-		if page := request(location); page.Code != http.StatusOK || !strings.Contains(page.Body.String(), product.price) || !strings.Contains(page.Body.String(), "等待付款") {
-			t.Fatalf("pending page: %d %s", page.Code, page.Body.String())
+		if code, body := checkoutResponse(t, s.Handler(), location); code != 200 || !strings.Contains(body, product.price) || !strings.Contains(body, "等待付款") {
+			t.Fatalf("pending page: %d %s", code, body)
 		}
-		if status := request("/pay/status/" + no); status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"status":0`) {
+		sr := httptest.NewRequest("GET", "/pay/status/"+no, nil)
+		sr.Header.Set("X-Order-Access", access)
+		status := httptest.NewRecorder()
+		s.Handler().ServeHTTP(status, sr)
+		if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"status":0`) {
 			t.Fatalf("pending status: %d %s", status.Code, status.Body.String())
 		}
 	}
@@ -197,10 +228,11 @@ func TestPayKlbPage(t *testing.T) {
 	if code != http.StatusFound || !strings.HasPrefix(loc, "/pay/order/P") {
 		t.Fatalf("38 yuan: %d %q", code, loc)
 	}
-	if _, body := get(t, "GET", ts.URL+loc); !strings.Contains(body, "¥38") || !strings.Contains(body, "快乐币20E") {
+	if _, body := checkoutResponse(t, s.Handler(), loc); !strings.Contains(body, "¥38") || !strings.Contains(body, "快乐币20E") {
 		t.Fatalf("order page: %s", body)
 	}
-	o, err := s.Store.PayOrderByNo(strings.TrimPrefix(loc, "/pay/order/"))
+	no, _ := checkoutParts(t, loc)
+	o, err := s.Store.PayOrderByNo(no)
 	if err != nil || o.ChargeID != 30001 || o.AmountCents != 3800 || o.RID != role.RID {
 		t.Fatalf("the order: %v %+v", err, o)
 	}
@@ -283,5 +315,139 @@ func TestCheckoutRequiresRoleOwnerBeforeOpeningOrder(t *testing.T) {
 	}
 	if err := s.Store.CheckPaymentTicket(ticket, role.RID, 4, 30); err != nil {
 		t.Fatalf("gateway unavailable consumed payment ticket: %v", err)
+	}
+}
+
+func TestOrderReceiptPrivacyAndLegacyRecovery(t *testing.T) {
+	s := newTestLogin(t)
+	if err := s.Store.EnsureServer(s.Cfg.DefaultServer()); err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	token := loginToken(t, recordFormRequest(h, "POST", "/userlogin/userLogins2", "username=receipt-owner&password=private-password"))
+	acc, err := s.Store.AccountByToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, err := s.Store.CreateRole(acc.ID, "symlf_1", "订单持有人", 1, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := game.CreateChargeOrder(s.Store, role, 4, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := game.CreateChargeOrder(s.Store, role, 3, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	no, secret := checkoutParts(t, order.CheckoutPath())
+	_, otherSecret := checkoutParts(t, other.CheckoutPath())
+	public := "/pay/order/" + no
+	if guest := recordFormRequest(h, "GET", public, ""); guest.Code != 200 || strings.Contains(guest.Body.String(), role.Name) || strings.Contains(guest.Body.String(), secret) {
+		t.Fatal("anonymous confirmation exposed order data")
+	}
+	for _, key := range []string{"", otherSecret, no} {
+		req := httptest.NewRequest("POST", "/pay/proof/"+no, bytes.NewReader([]byte("unused")))
+		req.Header.Set("X-Order-Access", key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != 404 {
+			t.Fatalf("unrelated receipt authorization returned %d", w.Code)
+		}
+	}
+	if wrong := recordFormRequest(h, "POST", public, "account=receipt-owner&password=incorrect"); wrong.Code != 403 {
+		t.Fatal("wrong owner credential accepted")
+	}
+	recovered := recordFormRequest(h, "POST", public, "account=receipt-owner&password=private-password")
+	if recovered.Code != 200 || !strings.Contains(recovered.Body.String(), role.Name) || !strings.Contains(recovered.Header().Get("Content-Security-Policy"), "connect-src 'self'") {
+		t.Fatal("legacy link failed to recover an operational order page")
+	}
+	if _, err = s.Store.OrderAccess(no, secret); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("previous private link survived owner recovery")
+	}
+	data, err := json.Marshal(order)
+	if err != nil || bytes.Contains(data, []byte(secret)) {
+		t.Fatal("order JSON exposed the private link")
+	}
+}
+
+func TestGuestReopensAnExistingOrderWithTheirGameSession(t *testing.T) {
+	s := newTestLogin(t)
+	if err := s.Store.EnsureServer(s.Cfg.DefaultServer()); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := s.Store.CreateAccount(store.PlatformH5, "guest-owner", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.Store.CreateAccount(store.PlatformH5, "guest-other", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, err := s.Store.CreateRole(owner.ID, "symlf_1", "旧订单游客", 1, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := s.Store.CreatePayOrder(store.PayOrder{OrderNo: "P-HISTORIC-7", RID: role.RID, SrvID: role.SrvID, ChargeID: 4, AmountCents: 3000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalNo, oldKey := checkoutParts(t, order.CheckoutPath())
+	h := s.Handler()
+	public := recordFormRequest(h, "GET", "/pay/order/"+originalNo, "")
+	if public.Code != 200 || !strings.Contains(public.Body.String(), "用本机游戏账号查看") || !strings.Contains(public.Body.String(), "找回已有订单") || strings.Contains(public.Body.String(), role.Name) {
+		t.Fatal("legacy link did not give anonymous players a private recovery route")
+	}
+	expired := recordFormRequest(h, "POST", "/pay/order/"+originalNo, "access=expired")
+	if expired.Code != 403 || !strings.Contains(expired.Body.String(), "用本机游戏账号查看") {
+		t.Fatal("expired link did not provide recovery")
+	}
+	ownerToken, err := s.Store.IssuePasswordlessToken(owner.ID, 3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherToken, err := s.Store.IssuePasswordlessToken(other.ID, 3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopen := func(no, token string) *httptest.ResponseRecorder {
+		return recordAuthenticatedForm(h, "POST", "/pay/reopen", url.Values{"order_no": {no}}.Encode(), token)
+	}
+	if got := reopen(originalNo, ""); got.Code != 401 {
+		t.Fatalf("missing game login %d", got.Code)
+	}
+	if got := reopen(originalNo, otherToken); got.Code != 404 {
+		t.Fatalf("unrelated guest %d", got.Code)
+	}
+	if got := reopen("absent", otherToken); got.Code != 404 {
+		t.Fatalf("unknown order %d", got.Code)
+	}
+	if _, err := s.Store.OrderAccess(originalNo, oldKey); err != nil {
+		t.Fatal("failed recovery rotated the owner's live link")
+	}
+	got := reopen(originalNo, ownerToken)
+	var result struct {
+		URL string `json:"url"`
+	}
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &result) != nil {
+		t.Fatalf("guest recovery status %d", got.Code)
+	}
+	no, key := checkoutParts(t, result.URL)
+	if no != originalNo || !regexp.MustCompile(`^[A-Z2-7]{26}$`).MatchString(key) || key == oldKey {
+		t.Fatal("invalid reopened private link")
+	}
+	code, body := checkoutResponse(t, h, result.URL)
+	if code != 200 || !strings.Contains(body, role.Name) || strings.Contains(body, ownerToken) {
+		t.Fatal("owner failed to open the original order")
+	}
+	if n, err := s.Store.PendingPayOrders(role.RID); err != nil || n != 1 {
+		t.Fatal("recovering a receipt created a new order")
+	}
+	if err = s.Store.SetAccountStatus(owner.ID, 0, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if re := reopen(originalNo, ownerToken); re.Code != 401 {
+		t.Fatal("revoked guest token reopened order")
 	}
 }

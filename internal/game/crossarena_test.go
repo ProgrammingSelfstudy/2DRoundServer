@@ -28,19 +28,15 @@ func TestCrossArena(t *testing.T) {
 	if r := ca.waitFor(25610); r.Int("code") != 1 {
 		t.Fatalf("open on a Tuesday: %v", r)
 	}
-	// worshipping the honoured pays the like reward once a day
+	// No prior season has an honour board yet.
 	before, _ := e.st.RoleAssets(a.RID)
 	ca.send(10316, proto.Message{"type": worshipCrossArena, "rid": a.RID, "srv_id": a.SrvID, "idx": 1})
-	if r := ca.waitFor(10316); r.Int("code") != 1 {
-		t.Fatalf("worship: %v", r)
+	if r := ca.waitFor(10316); r.Int("code") != 0 {
+		t.Fatalf("unranked worship: %v", r)
 	}
 	after, _ := e.st.RoleAssets(a.RID)
-	if like := caCfg.pair("like_reward"); after[like[0]]-before[like[0]] != like[1] {
-		t.Fatalf("like reward: %v -> %v", before, after)
-	}
-	ca.send(10316, proto.Message{"type": worshipCrossArena, "rid": a.RID, "srv_id": a.SrvID, "idx": 1})
-	if r := ca.waitFor(10316); r.Int("code") != 0 {
-		t.Fatalf("worship twice: %v", r)
+	if like := caCfg.pair("like_reward"); after[like[0]] != before[like[0]] {
+		t.Fatal("unranked worship changed assets")
 	}
 	ca.send(25600, proto.Message{})
 	if r := ca.waitFor(25600); r.Int("score") != caInitScore || r.Int("rank") != 0 {

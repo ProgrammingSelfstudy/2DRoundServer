@@ -163,6 +163,14 @@ func (m *MailService) AdminHandler() http.Handler {
 		}
 		json.NewEncoder(w).Encode(map[string]bool{"refreshed": sess != nil})
 	})
+	mux.HandleFunc("POST /kick/account", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+		if err != nil || id <= 0 {
+			http.Error(w, "account id required", 400)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]int{"kicked": m.Hub.KickAccount(id)})
+	})
 	mux.HandleFunc("POST /kick", func(w http.ResponseWriter, r *http.Request) {
 		rid, err := strconv.ParseInt(r.URL.Query().Get("rid"), 10, 64)
 		if err != nil || rid <= 0 {

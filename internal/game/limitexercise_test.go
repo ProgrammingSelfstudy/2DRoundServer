@@ -105,10 +105,12 @@ func TestLimitExerciseFightCarriesHPAndClearCountsHeroes(t *testing.T) {
 
 func TestLimitExerciseHeroLimitAndBox(t *testing.T) {
 	e, c, role, hero := leEnv(t)
-	st := e.leState(t, role)
 	c.send(25410, proto.Message{})
 	c.waitFor(25410)
-	st = e.leState(t, role)
+	st := e.leState(t, role)
+	if !st.Engaged {
+		t.Fatal("trial reply preceded initialization")
+	}
 	st.Used = map[int64]int64{hero: leCfg.num("partner_num")}
 	if err := e.st.SaveState(role.RID, leModule, st); err != nil {
 		t.Fatal(err)

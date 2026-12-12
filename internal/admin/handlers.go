@@ -370,11 +370,15 @@ func (s *Server) banAccount(w http.ResponseWriter, r *http.Request, p *principal
 		internalErr(w, s, err)
 		return
 	}
-	rids, _ := s.Store.RoleIDsOfAccount(id)
-	for _, rid := range rids {
-		s.kick(rid)
+	var kicked struct {
+		Kicked int `json:"kicked"`
 	}
-	s.audit(r, p, "account.ban", acc.Account, map[string]any{"id": id, "reason": req.Reason, "roles_kicked": len(rids)})
+	err = s.gateway("POST", "/kick/account?id="+strconv.FormatInt(id, 10), &kicked)
+	s.audit(r, p, "account.ban", acc.Account, map[string]any{"id": id, "reason": req.Reason, "connections_kicked": kicked.Kicked, "gateway_notified": err == nil})
+	if err != nil {
+		fail(w, 502, "账号已封禁，网关未确认下线，请重试")
+		return
+	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

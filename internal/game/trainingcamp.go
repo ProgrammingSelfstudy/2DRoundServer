@@ -101,6 +101,7 @@ func (m campMonster) partner(id int64) (store.Partner, bool) {
 }
 
 type campState struct {
+	activityProgress
 	Done []int64 // lessons finished
 	Seen []int64 // lessons opened once (the first time shows the tips)
 	Form bool    // the formation lesson's hint has been used
@@ -160,14 +161,11 @@ func (c *campSvc) with(s *gateway.Session, fn func(role *store.Role, st *campSta
 	if fresh, err := c.st.RoleByID(role.RID); err == nil {
 		role = fresh
 	}
-	st := &campState{}
-	if _, err := c.st.LoadState(role.RID, campModule, st); err != nil {
+	st := &campState{activityProgress: activityProgress{module: campModule}}
+	if err := st.load(c.st, role.RID, st); err != nil {
 		return err
 	}
-	if err := fn(role, st); err != nil {
-		return err
-	}
-	return c.st.SaveState(role.RID, campModule, st)
+	return fn(role, st)
 }
 
 func (c *campSvc) sendInfo(s *gateway.Session, st *campState) error {
@@ -197,6 +195,9 @@ func (c *campSvc) enter(s *gateway.Session, req proto.Message) error {
 		first := int64(0)
 		if !inList(st.Seen, stage.ID) {
 			st.Seen = append(st.Seen, stage.ID)
+			if err := st.commit(c.st, role.RID, st, store.ModuleStateChange{}); err != nil {
+				return err
+			}
 			first = 1
 		}
 		form := int64(0)
@@ -208,9 +209,12 @@ func (c *campSvc) enter(s *gateway.Session, req proto.Message) error {
 }
 
 func (c *campSvc) formation(s *gateway.Session, _ proto.Message) error {
-	return c.with(s, func(_ *store.Role, st *campState) error {
+	return c.with(s, func(role *store.Role, st *campState) error {
+		if st.Form {
+			return nil
+		}
 		st.Form = true
-		return nil
+		return st.commit(c.st, role.RID, st, store.ModuleStateChange{})
 	})
 }
 
@@ -229,15 +233,21 @@ func (c *campSvc) fight(s *gateway.Session, req proto.Message) error {
 		}
 		byID := map[int64]store.Partner{}
 		var slots []store.FormationSlot
+		seenPos := map[int64]bool{}
 		for _, q := range req.Arr("pos_info") {
 			unit := q.Int("id")
 			hero, ok := stage.hero(unit)
-			if !ok || byID[unit].PartnerID != 0 || q.Int("pos") < 1 || len(slots) >= formMaxHeroes {
+			if !ok || byID[unit].PartnerID != 0 || len(slots) >= formMaxHeroes {
 				continue
 			}
+			pos := q.Int("pos")
+			if pos < 1 || pos > formMaxPos || seenPos[pos] {
+				return refuse("阵容位置无效或重复")
+			}
 			if p, ok := hero.partner(unit); ok {
+				seenPos[pos] = true
 				byID[unit] = p
-				slots = append(slots, store.FormationSlot{Pos: q.Int("pos"), PartnerID: unit})
+				slots = append(slots, store.FormationSlot{Pos: pos, PartnerID: unit})
 			}
 		}
 		if len(slots) == 0 {
@@ -291,13 +301,12 @@ func (c *campSvc) settle(s *gateway.Session, id int64, won bool) error {
 		if won && !inList(st.Done, id) {
 			st.Done = append(st.Done, id)
 			prize = ptPairs(stage.Reward)
-		}
-		if len(prize) > 0 {
-			ga, gi := map[int64]int64{}, map[int64]int64{}
-			splitGains(guildGains(prize), 1, ga, gi)
-			if err := c.st.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
+			ga, gi := dungeonGains(prize)
+			if err := st.commit(c.st, role.RID, st, store.ModuleStateChange{GainAssets: ga, GainItems: gi}); err != nil {
 				return err
 			}
+		}
+		if len(prize) > 0 {
 			if err := sendAssets(s, c.st, role.RID); err != nil {
 				return err
 			}

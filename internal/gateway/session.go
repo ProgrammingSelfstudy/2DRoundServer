@@ -23,16 +23,22 @@ type Session struct {
 	Connected time.Time
 	// 13407 identifies an offer only by slot. The read loop remembers which shelf this connection saw.
 	TreasureShopView struct{ RID, Expires, Refreshes int64 }
+	// WebPackage and PackageVersion are owned by the connection read loop.
+	WebPackage     bool
+	PackageVersion string
+	LoginToken     string
 
 	out          chan pendingWrite
 	done         chan struct{}
 	authOnce     sync.Once
 	releaseLogin func()
 
-	mu      sync.Mutex
-	account *store.Account
-	role    *store.Role
-	closed  bool
+	mu            sync.Mutex
+	account       *store.Account
+	role          *store.Role
+	closed        bool
+	disconnecting bool
+	authAt        time.Time
 
 	// 1197 bookkeeping, owned by the read loop
 	pending *signature
@@ -49,13 +55,62 @@ func (s *Session) Role() *store.Role       { s.mu.Lock(); defer s.mu.Unlock(); r
 
 func (s *Session) SetAccount(a *store.Account) {
 	s.mu.Lock()
+	if s.closed || s.disconnecting {
+		s.mu.Unlock()
+		return
+	}
+	old := s.account
 	s.account = a
+	selecting := s.role == nil && !s.closed && a != nil
+	if selecting && s.authAt.IsZero() {
+		s.authAt = time.Now()
+	}
+	var previous *Session
+	if !s.closed {
+		// Bind while holding the session lock so a later close cannot leave a stale selector.
+		previous = s.srv.Hub.bindAccount(s, old, a, selecting)
+	}
 	s.mu.Unlock()
-	if a != nil && s.releaseLogin != nil {
+	if previous != nil && previous != s {
+		previous.Close()
+	}
+}
+func (s *Session) SetRole(r *store.Role) {
+	s.mu.Lock()
+	s.role = r
+	if r != nil && s.account != nil {
+		s.srv.Hub.endSelection(s.account.ID, s)
+	}
+	s.mu.Unlock()
+	if r != nil && s.releaseLogin != nil {
 		s.authOnce.Do(s.releaseLogin)
 	}
 }
-func (s *Session) SetRole(r *store.Role) { s.mu.Lock(); s.role = r; s.mu.Unlock() }
+
+func (s *Session) readDeadline(login time.Time, idle time.Duration) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.role != nil {
+		return time.Now().Add(idle)
+	}
+	if !s.authAt.IsZero() {
+		return s.authAt.Add(idle)
+	}
+	return login
+}
+
+// LeaveRole runs the same logout bookkeeping when a connected player selects another role.
+func (s *Session) LeaveRole() {
+	role := s.Role()
+	if role == nil {
+		return
+	}
+	s.srv.Hub.Unregister(role.RID, s)
+	if s.srv.OnDisconnect != nil {
+		s.srv.OnDisconnect(s)
+	}
+	s.SetRole(nil)
+}
 
 type pendingWrite struct {
 	frame  []byte
@@ -135,6 +190,14 @@ func (s *Session) writeLoop() {
 			}
 		}
 	}
+}
+
+// DisconnectWithNotice gives the writer a bounded opportunity to deliver the native 10310 notification.
+func (s *Session) DisconnectWithNotice(message string) {
+	deadline := time.AfterFunc(300*time.Millisecond, s.Close)
+	defer deadline.Stop()
+	s.Send(10310, proto.Message{"is_show": 1, "msg": message})
+	s.Close()
 }
 
 // Close closes the connection; the read loop then returns.

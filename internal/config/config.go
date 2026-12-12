@@ -29,20 +29,22 @@ type Config struct {
 	LogKeep  int    `yaml:"log_keep"`
 
 	LoginHTTP struct {
-		Addr          string `yaml:"addr"`
-		AutoRegister  bool   `yaml:"auto_register"` // create account on first maketoken
-		TokenTTLHours int    `yaml:"token_ttl_hours"`
-		PublicBase    string `yaml:"public_base"` // used in url_config.lua
+		LegacyQueryCredentials bool   `yaml:"legacy_query_credentials"` // compatibility for unmodified native SDKs
+		Addr                   string `yaml:"addr"`
+		AutoRegister           bool   `yaml:"auto_register"` // create account on first maketoken
+		TokenTTLHours          int    `yaml:"token_ttl_hours"`
+		PublicBase             string `yaml:"public_base"` // used in url_config.lua
 	} `yaml:"login_http"`
 
 	Gateway struct {
-		TCPAddr     string   `yaml:"tcp_addr"`
-		WSAddr      string   `yaml:"ws_addr"`     // empty = disabled
-		WSOrigins   []string `yaml:"ws_origins"`  // browser Origin hosts allowed (none needed for native / mini-game clients)
-		WSTLSCert   string   `yaml:"ws_tls_cert"` // with ws_tls_key serves wss directly; otherwise put a TLS proxy in front
-		WSTLSKey    string   `yaml:"ws_tls_key"`
-		SrvID       string   `yaml:"srv_id"`
-		IdleSeconds int      `yaml:"idle_seconds"`
+		MaxConnections int      `yaml:"max_connections"` // TCP and WebSocket connections combined
+		TCPAddr        string   `yaml:"tcp_addr"`
+		WSAddr         string   `yaml:"ws_addr"`     // empty = disabled
+		WSOrigins      []string `yaml:"ws_origins"`  // browser Origin hosts allowed (none needed for native / mini-game clients)
+		WSTLSCert      string   `yaml:"ws_tls_cert"` // with ws_tls_key serves wss directly; otherwise put a TLS proxy in front
+		WSTLSKey       string   `yaml:"ws_tls_key"`
+		SrvID          string   `yaml:"srv_id"`
+		IdleSeconds    int      `yaml:"idle_seconds"`
 		// A connection that has not logged in within login_timeout_seconds is dropped;
 		// one client address may hold at most max_conns_per_ip connections (0 = no cap).
 		LoginTimeoutSeconds int    `yaml:"login_timeout_seconds"`
@@ -100,6 +102,7 @@ func Default() *Config {
 	c.Gateway.IdleSeconds = 120
 	c.Gateway.LoginTimeoutSeconds = 20
 	c.Gateway.MaxConnsPerIP = 50
+	c.Gateway.MaxConnections = 4096
 	c.Gateway.AdminAddr = "127.0.0.1:8801"
 	c.Admin.Addr = "127.0.0.1:8080"
 	c.Admin.TTLHours = 12

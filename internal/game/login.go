@@ -74,6 +74,17 @@ func reply1164(s *gateway.Session, code int, msg string, roles []proto.Message) 
 	return s.Send(1164, proto.Message{"code": code, "msg": msg, "roles": roles, "least_career": 0})
 }
 
+func (l *Login) versionAllowed(web bool, version string) (bool, error) {
+	if !web {
+		return true, nil
+	}
+	cfg, err := l.Store.ClientConfig("h5")
+	if err != nil {
+		return false, err
+	}
+	return cfg["min_version"] == "" || !store.ClientVersionLess(version, cfg["min_version"]), nil
+}
+
 func (l *Login) roleList(s *gateway.Session, req proto.Message) error {
 	args := argMap(req)
 	acc, err := l.Store.AccountByToken(args["token"])
@@ -99,7 +110,21 @@ func (l *Login) roleList(s *gateway.Session, req proto.Message) error {
 	if want := args["enter_srv_id"]; want != "" && want != l.SrvID {
 		l.Log.Printf("1164: client asked for %q, this gateway serves %q", want, l.SrvID)
 	}
+	web := acc.Platform == store.PlatformH5 || args["package_name"] == "web.client"
+	allowed, err := l.versionAllowed(web, args["package_version"])
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return reply1164(s, codeDrop, "客户端版本过低，请更新", nil)
+	}
+	s.WebPackage, s.PackageVersion = web, args["package_version"]
+	s.LoginToken = args["token"]
 	s.SetAccount(acc)
+	// Register before checking again: a ban racing authentication either sees this connection or its revoked token.
+	if fresh, err := l.Store.AccountByToken(args["token"]); err != nil || fresh.Status != 1 {
+		return gateway.ErrClose
+	}
 	l.Store.TouchAccountLogin(acc.ID)
 	l.Store.RecordEvent("login", 0, acc.ID, 0)
 	roles, err := l.Store.RolesByAccount(acc.ID, l.SrvID)
@@ -129,6 +154,17 @@ func validName(name string) bool {
 	return true
 }
 
+func (l *Login) activeSession(s *gateway.Session, id int64) (bool, error) {
+	account, err := l.Store.AccountByToken(s.LoginToken)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return account.ID == id && account.Status == 1, nil
+}
+
 func (l *Login) createRole(s *gateway.Session, req proto.Message) error {
 	fail := func(msg string) error {
 		return s.Send(10191, proto.Message{"code": codeFail, "msg": msg, "rid": 0, "srv_id": l.SrvID, "name": "", "reg_time": 0})
@@ -136,6 +172,13 @@ func (l *Login) createRole(s *gateway.Session, req proto.Message) error {
 	acc := s.Account()
 	if acc == nil {
 		return fail("请先登录")
+	}
+	active, err := l.activeSession(s, acc.ID)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return fail("账号已被封禁")
 	}
 	name := req.Str("name")
 	// The real client creates the role with an empty name and asks for a name
@@ -182,6 +225,20 @@ func (l *Login) enter(s *gateway.Session, req proto.Message, cmd uint16) error {
 	if acc == nil {
 		return fail(codeDrop, "请先登录")
 	}
+	allowed, err := l.versionAllowed(s.WebPackage || acc.Platform == store.PlatformH5, s.PackageVersion)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return fail(codeDrop, "客户端版本过低，请更新")
+	}
+	active, err := l.activeSession(s, acc.ID)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return fail(codeDrop, "账号已被封禁")
+	}
 	role, err := l.Store.RoleByID(req.Int("rid"))
 	if errors.Is(err, store.ErrNotFound) || (err == nil && (role.AccountID != acc.ID || role.SrvID != l.SrvID || req.Str("srv_id") != l.SrvID)) {
 		return fail(codeFail, "角色不存在")
@@ -192,18 +249,17 @@ func (l *Login) enter(s *gateway.Session, req proto.Message, cmd uint16) error {
 	if role.Status != 1 {
 		return fail(codeFail, "角色已被封禁")
 	}
+	if old := s.Role(); old != nil && old.RID != role.RID {
+		s.LeaveRole()
+	}
 	if prev := l.Hub.Register(role.RID, s); prev != nil {
 		// 10310 is the server-initiated "you were disconnected" message.
-		prev.Send(10310, proto.Message{"is_show": 1, "msg": "账号在别处登录"})
-		prev.Close()
+		prev.DisconnectWithNotice("账号在别处登录")
 	}
 	s.SetRole(role)
 	l.Store.TouchRoleLogin(role.RID)
 	l.Store.RecordEvent("enter", role.RID, acc.ID, 0)
 	ReturnEntered(l.Store, role, s.Now())
-	if l.Friends != nil {
-		l.Friends.Entered(role)
-	}
 	if l.OnlineGift != nil {
 		l.OnlineGift.Entered(role.RID, s.Now())
 	}
@@ -211,7 +267,13 @@ func (l *Login) enter(s *gateway.Session, req proto.Message, cmd uint16) error {
 	if err != nil {
 		return err
 	}
-	return s.Send(cmd, proto.Message{"code": codeOK, "msg": "", "timestamp": s.Now().Unix(), "world_lev": worldLev})
+	if err := s.Send(cmd, proto.Message{"code": codeOK, "msg": "", "timestamp": s.Now().Unix(), "world_lev": worldLev}); err != nil {
+		return err
+	}
+	if l.Friends != nil {
+		l.Friends.Entered(role)
+	}
+	return nil
 }
 
 // rename implements 10343. The client shows msg as a toast and, when code is 1,

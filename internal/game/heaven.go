@@ -117,6 +117,7 @@ type heavenForm struct {
 }
 
 type heavenState struct {
+	activityProgress
 	Day    int64
 	Used   int64
 	Bought int64
@@ -181,8 +182,8 @@ func (h *heavenSvc) with(s *gateway.Session, fn func(role *store.Role, st *heave
 	if fresh, err := h.st.RoleByID(role.RID); err == nil {
 		role = fresh
 	}
-	st := &heavenState{}
-	if _, err := h.st.LoadState(role.RID, heavenModule, st); err != nil {
+	st := &heavenState{activityProgress: activityProgress{module: heavenModule}}
+	if err := st.load(h.st, role.RID, st); err != nil {
 		return err
 	}
 	if st.Stars == nil {
@@ -200,10 +201,7 @@ func (h *heavenSvc) with(s *gateway.Session, fn func(role *store.Role, st *heave
 	if day := dayKey(s.Now()); st.Day != day {
 		st.Day, st.Used, st.Bought = day, 0, 0
 	}
-	if err := fn(role, st); err != nil {
-		return err
-	}
-	return h.st.SaveState(role.RID, heavenModule, st)
+	return fn(role, st)
 }
 
 func (h *heavenSvc) open(s *gateway.Session, cmd uint16, fail proto.Message, fn func(role *store.Role, st *heavenState) error) error {
@@ -216,41 +214,28 @@ func (h *heavenSvc) open(s *gateway.Session, cmd uint16, fail proto.Message, fn 
 	})
 }
 
-func (h *heavenSvc) gain(s *gateway.Session, role *store.Role, items [][]int64) error {
-	var l [][2]int64
-	for _, p := range items {
-		if len(p) > 1 && p[1] > 0 {
-			l = append(l, [2]int64{p[0], p[1]})
+func heavenBalances(list [][]int64) (map[int64]int64, map[int64]int64) {
+	assets, items := map[int64]int64{}, map[int64]int64{}
+	for _, row := range list {
+		if len(row) >= 2 && row[1] > 0 {
+			splitGains([]sellGain{{row[0], row[1]}}, 1, assets, items)
 		}
 	}
-	ga, gi := map[int64]int64{}, map[int64]int64{}
-	splitGains(guildGains(l), 1, ga, gi)
-	if err := h.st.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
-		return err
-	}
-	if err := sendAssets(s, h.st, role.RID); err != nil {
+	return assets, items
+}
+
+// Save the priced state and both sides of an exchange before any client push.
+func (h *heavenSvc) exchange(st *heavenState, rid int64, cost, reward [][]int64) error {
+	sa, si := heavenBalances(cost)
+	ga, gi := heavenBalances(reward)
+	return st.commit(h.st, rid, st, store.ModuleStateChange{SpendAssets: sa, SpendItems: si, GainAssets: ga, GainItems: gi})
+}
+
+func (h *heavenSvc) pushBalances(s *gateway.Session, rid int64) error {
+	if err := sendAssets(s, h.st, rid); err != nil {
 		return err
 	}
 	return sendBackpack(s, h.st)
-}
-
-func (h *heavenSvc) pay(s *gateway.Session, role *store.Role, items [][]int64, times int64) (bool, error) {
-	sa, si := map[int64]int64{}, map[int64]int64{}
-	var l [][2]int64
-	for _, p := range items {
-		if len(p) > 1 {
-			l = append(l, [2]int64{p[0], p[1]})
-		}
-	}
-	splitGains(guildGains(l), times, sa, si)
-	err := h.st.Exchange(role.RID, sa, si, map[int64]int64{}, map[int64]int64{})
-	if errors.Is(err, store.ErrConflict) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, sendAssets(s, h.st, role.RID)
 }
 
 func popcount3(m int64) int64 { return (m & 1) + (m >> 1 & 1) + (m >> 2 & 1) }
@@ -301,7 +286,7 @@ func (h *heavenSvc) left(st *heavenState) int64 {
 
 func (h *heavenSvc) awardInfo(st *heavenState, ch int64) []proto.Message {
 	out := []proto.Message{}
-	if int(ch) > len(heavenCfg.StarAward) {
+	if ch < 1 || int(ch) > len(heavenCfg.StarAward) {
 		return out
 	}
 	stars := st.chapterStars(ch)
@@ -391,14 +376,17 @@ func (h *heavenSvc) buyCount(s *gateway.Session, _ proto.Message) error {
 		if int64(role.VIPLev) < price.LimitVIP {
 			return refuse("VIP等级不足")
 		}
-		ok, err := h.pay(s, role, [][]int64{{3, price.Cost}}, 1)
-		if err != nil {
+		st.Bought++
+		if err := h.exchange(st, role.RID, [][]int64{{3, price.Cost}}, nil); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				st.Bought--
+				return refuse("钻石不足或次数已变更")
+			}
 			return err
 		}
-		if !ok {
-			return refuse("钻石不足")
+		if err := sendAssets(s, h.st, role.RID); err != nil {
+			return err
 		}
-		st.Bought++
 		return s.Send(25207, proto.Message{"code": 1, "msg": "购买成功", "count": h.left(st), "buy_count": st.Bought})
 	})
 }
@@ -423,7 +411,10 @@ func (h *heavenSvc) starAward(s *gateway.Session, req proto.Message) error {
 				return refuse("星数不足")
 			}
 			st.Awards[hkey(ch, aid)] = true
-			if err := h.gain(s, role, a.Award); err != nil {
+			if err := h.exchange(st, role.RID, nil, a.Award); err != nil {
+				return err
+			}
+			if err := h.pushBalances(s, role.RID); err != nil {
 				return err
 			}
 			return s.Send(25215, proto.Message{"code": 1, "msg": "领取成功", "id": ch, "award_info": h.awardInfo(st, ch)})
@@ -486,6 +477,9 @@ func (h *heavenSvc) saveForms(s *gateway.Session, req proto.Message) error {
 			return refuse("至少需要上阵一个英雄")
 		}
 		st.Forms[strconv.FormatInt(t, 10)] = forms
+		if err := st.commit(h.st, role.RID, st, store.ModuleStateChange{}); err != nil {
+			return err
+		}
 		return s.Send(25211, proto.Message{"code": 1, "msg": "保存成功"})
 	})
 }

@@ -105,8 +105,10 @@ func (s *Store) MembersOf(gid int64) ([]MemberRow, error) {
 // GuildRow is a guild with its member count, for the list.
 type GuildRow struct {
 	Guild
-	Members    int
-	LeaderName string
+	Members     int
+	LeaderName  string
+	LeaderFace  int64 `json:"-"`
+	LeaderLevel int64 `json:"-"`
 }
 
 // GuildsOf lists the guilds of a server, biggest level first, the ones whose name contains `name`
@@ -124,7 +126,7 @@ func (s *Store) GuildsOf(srvID, name string, page, num int) ([]GuildRow, int, er
 	if page < 1 {
 		page = 1
 	}
-	rows, err := s.db.Query(`SELECT `+prefixCols("g", guildCols)+`,(SELECT COUNT(*) FROM guild_members m WHERE m.gid=g.gid),COALESCE(r.name,'')
+	rows, err := s.db.Query(`SELECT `+prefixCols("g", guildCols)+`,(SELECT COUNT(*) FROM guild_members m WHERE m.gid=g.gid),COALESCE(r.name,''),COALESCE(r.face_id,0),COALESCE(r.lev,0)
 		FROM guilds g LEFT JOIN roles r ON r.rid=g.leader_rid WHERE `+where+` ORDER BY g.lev DESC, g.exp DESC, g.gid LIMIT ? OFFSET ?`,
 		append(args, num, (page-1)*num)...)
 	if err != nil {
@@ -137,12 +139,30 @@ func (s *Store) GuildsOf(srvID, name string, page, num int) ([]GuildRow, int, er
 		g := &x.Guild
 		if err := rows.Scan(&g.GID, &g.SrvID, &g.Name, &g.Sign, &g.Notice, &g.LeaderRID, &g.Lev, &g.Exp, &g.DayExp, &g.DayExpDay,
 			&g.ApplyType, &g.ApplyLev, &g.ApplyPower, &g.RecruitNum, &g.RecruitDay, &g.KickNum, &g.KickDay, &g.CreatedAt, &g.RenamedAt,
-			&x.Members, &x.LeaderName); err != nil {
+			&x.Members, &x.LeaderName, &x.LeaderFace, &x.LeaderLevel); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, x)
 	}
 	return out, total, rows.Err()
+}
+
+// GuildMembersByServer groups member IDs in one pass for the guild power board.
+func (s *Store) GuildMembersByServer(srvID string) (map[int64][]int64, error) {
+	rows, err := s.db.Query(`SELECT m.gid,m.rid FROM guild_members m JOIN guilds g ON g.gid=m.gid WHERE g.srv_id=?`, srvID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	groups := make(map[int64][]int64)
+	for rows.Next() {
+		var guild, role int64
+		if err := rows.Scan(&guild, &role); err != nil {
+			return nil, err
+		}
+		groups[guild] = append(groups[guild], role)
+	}
+	return groups, rows.Err()
 }
 
 func prefixCols(p, cols string) string {

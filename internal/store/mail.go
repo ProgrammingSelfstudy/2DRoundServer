@@ -165,7 +165,7 @@ func (s *Store) MailsForRole(role *Role) ([]RoleMail, error) {
 		return nil, err
 	}
 	rows, err := s.db.Query(`SELECT `+roleMailCols+` FROM role_mails rm JOIN mails m ON m.id=rm.mail_id
-		WHERE rm.rid=? AND rm.deleted_at=0 ORDER BY m.created_at DESC, m.id DESC LIMIT ?`, role.RID, MaxListedMails)
+		WHERE rm.rid=? AND rm.deleted_at=0 AND (m.expire_at=0 OR m.expire_at>?) ORDER BY m.created_at DESC, m.id DESC LIMIT ?`, role.RID, s.unix(), MaxListedMails)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +193,7 @@ func (s *Store) MailsForRole(role *Role) ([]RoleMail, error) {
 // MailForRole returns one mail of the role, or ErrNotFound (also for deleted mails).
 func (s *Store) MailForRole(rid, mailID int64) (*RoleMail, error) {
 	r, err := scanRoleMail(s.db.QueryRow(`SELECT `+roleMailCols+` FROM role_mails rm JOIN mails m ON m.id=rm.mail_id
-		WHERE rm.rid=? AND rm.mail_id=? AND rm.deleted_at=0`, rid, mailID))
+		WHERE rm.rid=? AND rm.mail_id=? AND rm.deleted_at=0 AND (m.expire_at=0 OR m.expire_at>?)`, rid, mailID, s.unix()))
 	if err != nil {
 		return nil, wrapNoRows(err)
 	}
@@ -206,11 +206,11 @@ func (s *Store) MailForRole(rid, mailID int64) (*RoleMail, error) {
 // MarkMailRead sets read_at once and returns it (an earlier read time is kept).
 func (s *Store) MarkMailRead(rid, mailID int64) (int64, error) {
 	now := s.unix()
-	if _, err := s.db.Exec(`UPDATE role_mails SET read_at=? WHERE rid=? AND mail_id=? AND deleted_at=0 AND read_at=0`, now, rid, mailID); err != nil {
-		return 0, err
-	}
 	var at int64
-	err := s.db.QueryRow(`SELECT read_at FROM role_mails WHERE rid=? AND mail_id=? AND deleted_at=0`, rid, mailID).Scan(&at)
+	err := s.db.QueryRow(`UPDATE role_mails SET read_at=CASE WHEN read_at=0 THEN ? ELSE read_at END
+		WHERE rid=? AND mail_id=? AND deleted_at=0
+			AND EXISTS (SELECT 1 FROM mails m WHERE m.id=role_mails.mail_id AND (m.expire_at=0 OR m.expire_at>?))
+		RETURNING read_at`, now, rid, mailID, now).Scan(&at)
 	return at, wrapNoRows(err)
 }
 
@@ -235,7 +235,8 @@ func (s *Store) claimTx(tx *sql.Tx, rid, mailID int64) ([]Attachment, int64, err
 	// The UPDATE only matches an unclaimed row, so two concurrent claims cannot both succeed.
 	res, err := tx.Exec(`UPDATE role_mails SET claimed_at=?, read_at=CASE WHEN read_at=0 THEN ? ELSE read_at END
 		WHERE rid=? AND mail_id=? AND deleted_at=0 AND claimed_at=0
-		  AND EXISTS (SELECT 1 FROM mail_attachments a WHERE a.mail_id=role_mails.mail_id)`, now, now, rid, mailID)
+		  AND EXISTS (SELECT 1 FROM mails m WHERE m.id=role_mails.mail_id AND (m.expire_at=0 OR m.expire_at>?))
+		  AND EXISTS (SELECT 1 FROM mail_attachments a WHERE a.mail_id=role_mails.mail_id)`, now, now, rid, mailID, now)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -6,6 +6,7 @@ log_max_mb: 20
 log_keep: 5
 
 login_http:
+  legacy_query_credentials: true
   addr: 0.0.0.0:8081
   auto_register: true
   token_ttl_hours: 24

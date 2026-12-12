@@ -205,7 +205,6 @@ func TestHeavenDial(t *testing.T) {
 	if r := c.waitFor(25217); len(r.Arr("rewards")) != 10 {
 		t.Fatalf("ten pulls with gems: %v", r)
 	}
-	c.settle()
 	if d := e.heavenState(t, role).Dial["1"]; d.Pulls != 21 {
 		t.Fatalf("pulls: %+v", d)
 	}
@@ -213,9 +212,16 @@ func TestHeavenDial(t *testing.T) {
 	if r := c.waitFor(25231); r.Int("flag") != 0 {
 		t.Fatalf("progress award early: %v", r)
 	}
-	st := e.heavenState(t, role)
-	st.Dial["1"].Pulls = 45
-	e.st.SaveState(role.RID, heavenModule, st)
+	e.addItems(t, role, map[int64]int64{17210: 20})
+	for range 2 {
+		c.send(25217, proto.Message{"group_id": 1, "times": 10, "recruit_type": 2})
+		if got := c.waitFor(25217).Arr("rewards"); len(got) != 10 {
+			t.Fatalf("paid pulls: %v", got)
+		}
+	}
+	if got := e.heavenState(t, role).Dial["1"].Pulls; got != 41 {
+		t.Fatalf("acknowledged pulls: %d", got)
+	}
 	c.send(25231, proto.Message{"group_id": 1, "id": 1})
 	if r := c.waitFor(25231); r.Int("flag") != 1 {
 		t.Fatalf("progress award: %v", r)
@@ -237,5 +243,62 @@ func TestHeavenDial(t *testing.T) {
 	c.send(25232, proto.Message{})
 	if r := c.waitFor(25232); r.Int("score") != 0 {
 		t.Fatalf("25232: %v", r)
+	}
+}
+
+// The pipe blocks each server write until the client reads it. Closing after the
+// first balance push therefore interrupts delivery before the action response.
+func TestHeavenDialDisconnectAfterBalancePush(t *testing.T) {
+	e := newDungeonEnv(t)
+	c, role := enterDungeonRole(e, "symlf", "repair", "天界维修")
+	if err := e.st.SetRoleLevel(role.RID, 110); err != nil {
+		t.Fatal(err)
+	}
+	day := dayKey(e.gw.Now())
+	if err := e.st.SaveState(role.RID, heavenModule, &heavenState{Day: day, Dial: map[string]*heavenDial{"1": {Pulls: 39}}}); err != nil {
+		t.Fatal(err)
+	}
+	c.settle()
+	c.send(25217, proto.Message{"group_id": 1, "times": 1, "recruit_type": 1})
+	c.waitFor(10302)
+	if d := e.heavenState(t, role).Dial["1"]; d.Pulls != 40 || d.FreeDay != day {
+		t.Fatalf("balance push preceded pull commit: %+v", d)
+	}
+	c.c.Close()
+
+	c = loginDungeonRole(e, "repair", role)
+	c.send(25219, proto.Message{})
+	if row := c.waitFor(25219).Arr("recruit_list")[0]; row.Int("all_award_count") != 40 || row.Int("free_times") != 0 {
+		t.Fatalf("reconnected pull: %v", row)
+	}
+	c.send(25217, proto.Message{"group_id": 1, "times": 1, "recruit_type": 1})
+	if got := c.waitFor(25217).Arr("rewards"); len(got) != 0 {
+		t.Fatalf("free pull repeated: %v", got)
+	}
+	before, err := e.st.RoleAssets(role.RID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.send(25231, proto.Message{"group_id": 1, "id": 1})
+	c.waitFor(10302)
+	if !e.heavenState(t, role).Dial["1"].Awards["1"] {
+		t.Fatal("balance push preceded award receipt")
+	}
+	c.c.Close()
+
+	c = loginDungeonRole(e, "repair", role)
+	c.send(25231, proto.Message{"group_id": 1, "id": 1})
+	if r := c.waitFor(25231); r.Int("flag") != 0 || r.Str("msg") != "已经领取" {
+		t.Fatalf("acknowledged award retried: %v", r)
+	}
+	c.send(25219, proto.Message{})
+	row := c.waitFor(25219).Arr("recruit_list")[0]
+	if row.Int("all_award_count") != 40 || len(row.Arr("do_awards")) != 1 {
+		t.Fatalf("reconnected award: %v", row)
+	}
+	after, err := e.st.RoleAssets(role.RID)
+	prize := heavenCfg.Dial.Awards[0][0].Reward[0]
+	if err != nil || after[prize[0]]-before[prize[0]] != prize[1] {
+		t.Fatalf("duplicate award: %v -> %v (%v)", before, after, err)
 	}
 }

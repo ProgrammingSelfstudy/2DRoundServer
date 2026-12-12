@@ -32,7 +32,11 @@ const platform = "symlf" // PLATFORM_NAME in the client's config.lua
 func (s *Server) Handler() http.Handler {
 	// A plain HandlerFunc (not ServeMux) so odd client paths are not redirected.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.Log.Printf("http %s %s from %s", r.Method, r.URL.EscapedPath(), r.RemoteAddr)
+		logPath := r.URL.EscapedPath()
+		if strings.HasPrefix(r.URL.Path, "/pay/") {
+			logPath = "/pay"
+		}
+		s.Log.Printf("http %s %s from %s", r.Method, logPath, r.RemoteAddr)
 		// The client's URLs were patched in place at equal length, so they may
 		// carry filler such as "////log" or "?&&&username=": match loosely.
 		p := r.URL.Path
@@ -161,15 +165,19 @@ func (s *Server) makeToken(w http.ResponseWriter, r *http.Request) {
 	ttl := int64(s.Cfg.LoginHTTP.TokenTTLHours) * 3600
 	var tok string
 	var err error
+	if len(user) > 128 {
+		http.Error(w, "invalid account", 400)
+		return
+	}
+	if !s.admission.enter(w, r, plat, user) {
+		return
+	}
+	defer s.admission.leave()
 	if r.Header.Get("Authorization") == "" {
-		if !s.Cfg.LoginHTTP.AutoRegister || len(user) > 128 {
+		if !s.Cfg.LoginHTTP.AutoRegister {
 			fmt.Fprint(w, `{code=0, msg="account unavailable"}`)
 			return
 		}
-		if !s.admission.enter(w, r, plat, user) {
-			return
-		}
-		defer s.admission.leave()
 		err = s.Store.AdminTransaction(func(tx *store.Store) error {
 			acc, err := tx.CreateAccount(plat, user, "", "")
 			if err != nil {
@@ -186,7 +194,8 @@ func (s *Server) makeToken(w http.ResponseWriter, r *http.Request) {
 			case acc.Platform != plat || acc.Account != user:
 				err = store.ErrNotFound
 			case acc.PasswordHash == "":
-				tok, err = s.Store.IssuePasswordlessToken(acc.ID, ttl)
+				tok = bearer(r)
+				err = s.Store.RenewGuestToken(acc.ID, tok, ttl)
 			default:
 				tok = bearer(r)
 			}
@@ -209,7 +218,7 @@ func (s *Server) makeToken(w http.ResponseWriter, r *http.Request) {
 // success, and msg is then the login token. With auto_register on, an unknown
 // account is created with the password it presented (development convenience).
 func (s *Server) userLogin(w http.ResponseWriter, r *http.Request) {
-	plat, user, pass, ok := accountCredentials(w, r)
+	plat, user, pass, ok := s.accountCredentials(w, r)
 	if !ok {
 		return
 	}
@@ -294,7 +303,7 @@ var (
 
 // userReg: "205" registered, "200" already exists, "203" bad name, "204" bad password.
 func (s *Server) userReg(w http.ResponseWriter, r *http.Request) {
-	plat, user, pass, ok := accountCredentials(w, r)
+	plat, user, pass, ok := s.accountCredentials(w, r)
 	if !ok {
 		return
 	}

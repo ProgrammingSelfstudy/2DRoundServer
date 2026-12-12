@@ -27,9 +27,9 @@ var (
 )
 
 type Store struct {
+	backupMu     sync.Mutex // serialize in-process backup and retention
 	skillMu      sync.Mutex
 	skillVersion SkillPublication
-	backupMu     sync.Mutex
 	db           sqlStoreDB
 	now          func() time.Time
 	chargeLocks  [64]sync.Mutex // bounded per-Store stripes, shared by confirms and admin resets
@@ -51,8 +51,24 @@ func (s *Store) LockRoleCharge(rid int64) func() {
 // Open opens (creating if needed) the database at path and applies migrations.
 func Open(path string) (*Store, error) {
 	if path != ":memory:" {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, err
+		}
+		// SQLite derives sidecar permissions from the main database. Set the mode
+		// before SQLite opens it and repair sidecars from older installations.
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		modeErr := f.Chmod(0o600)
+		closeErr := f.Close()
+		if err := errors.Join(modeErr, closeErr); err != nil {
+			return nil, err
+		}
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			if err := os.Chmod(path+suffix, 0o600); err != nil && !os.IsNotExist(err) {
+				return nil, err
+			}
 		}
 	}
 	dsn := path + "?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"

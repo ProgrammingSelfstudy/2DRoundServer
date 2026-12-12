@@ -24,7 +24,7 @@ const signed = (cmd, payload) => {
 const fail = (m) => { console.error("FAIL:", m); process.exit(1); };
 
 const q = new URLSearchParams({ username: "wssmoke", password: "pw123456" });
-const body = await (await fetch(`${loginBase}/userlogin/userLogins2?${q}`)).text();
+const body = await (await fetch(`${loginBase}/userlogin/userLogins2`, {method:"POST",body:q})).text();
 const token = /msg="([^"]+)"/.exec(body)?.[1] ?? fail("no token in " + body);
 
 const ws = new WebSocket(wsUrl);

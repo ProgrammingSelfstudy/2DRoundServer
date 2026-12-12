@@ -78,7 +78,7 @@ func roleEntries(rs []store.Role, build func(*store.Role) proto.Message) []proto
 // push sends to a role if it is online; a failed push is only logged.
 func (f *FriendService) push(rid int64, cmd uint16, msg proto.Message) {
 	if sess := f.Hub.Online(rid); sess != nil {
-		if err := sess.Send(cmd, msg); err != nil {
+		if err := sess.Queue(cmd, msg); err != nil {
 			f.Log.Printf("friend: push %d to role %d: %v", cmd, rid, err)
 		}
 	}

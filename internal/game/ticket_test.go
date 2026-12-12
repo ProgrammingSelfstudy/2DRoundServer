@@ -1,11 +1,13 @@
 package game
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"2droundserver/internal/proto"
+	"2droundserver/internal/store"
 )
 
 func TestTicketOperationLog(t *testing.T) {
@@ -139,5 +141,99 @@ func TestTickets(t *testing.T) {
 	c.send(10814, proto.Message{"id": id})
 	if d := c.waitFor(10814); d.Int("state") != 4 || d.Int("score_time") == 0 || d.Int("finish_time") == 0 || len(d.Arr("questions_lists")) != 2 {
 		t.Fatalf("rated: %v", d)
+	}
+}
+
+func TestTicketPagesFitFrameAndPreserveConversation(t *testing.T) {
+	e := newProfileEnv(t)
+	c, role := e.enter("paged", "海洋")
+	other, _ := e.enter("private", "彼岸")
+	body := strings.Repeat("海", 500)
+	var id int64
+	var err error
+	const ticketCount = 40
+	for range ticketCount {
+		id, err = e.st.FileTicket(store.Ticket{RID: role.RID, SrvID: role.SrvID, Title: "问题"}, body, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.send(10813, proto.Message{})
+	if list := c.waitFor(10813).Arr("feedback_logs"); len(list) == 0 || len(list) >= ticketCount {
+		t.Fatalf("native summary frame size: %d", len(list))
+	}
+	cursor, count := int64(0), 0
+	for {
+		c.send(proto.TicketListPage, proto.Message{"before_id": cursor})
+		page := c.waitFor(proto.TicketListPage)
+		list := page.Arr("feedback_logs")
+		if len(list) == 0 {
+			t.Fatal("empty summary page")
+		}
+		for _, m := range list {
+			if m.Int("id") != id-int64(count) || m.Str("content") != body {
+				t.Fatalf("summary %d", count)
+			}
+			count++
+		}
+		cursor = page.Int("next_id")
+		if cursor == 0 {
+			break
+		}
+		if count >= ticketCount {
+			t.Fatal("summary cursor did not advance")
+		}
+	}
+	if count != ticketCount {
+		t.Fatalf("summary count %d", count)
+	}
+
+	full := []string{body}
+	for i := range 20 {
+		answer := strings.Repeat("🌊", 1000)
+		if i == 4 {
+			answer = strings.Repeat("零\x00水🌊", 3500)
+		}
+		full = append(full, answer)
+		if err := e.st.AnswerTicket(id, answer, int64(i+2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.send(10814, proto.Message{"id": id})
+	native := c.waitFor(10814)
+	answers := native.Arr("answer_lists")
+	if len(answers) == 0 || len(answers) >= 20 || answers[len(answers)-1].Int("answer_timer") != 21 || native.Str("content") != body {
+		t.Fatalf("native detail page: %d", len(answers))
+	}
+	var assembled []string
+	var last, after, offset int64
+	for pages := 0; ; pages++ {
+		if pages > 40 {
+			t.Fatal("history cursor did not terminate")
+		}
+		c.send(proto.TicketHistoryPage, proto.Message{"id": id, "after_id": after, "offset": offset})
+		page := c.waitFor(proto.TicketHistoryPage)
+		for _, m := range page.Arr("messages") {
+			switch mid := m.Int("id"); {
+			case mid > last:
+				last = mid
+				assembled = append(assembled, m.Str("content"))
+			case mid == last:
+				assembled[len(assembled)-1] += m.Str("content")
+			default:
+				t.Fatal("history order reversed")
+			}
+		}
+		after, offset = page.Int("next_id"), page.Int("next_offset")
+		if after == 0 {
+			break
+		}
+	}
+	if !slices.Equal(assembled, full) {
+		t.Fatalf("incomplete history, rows %d/%d", len(assembled), len(full))
+	}
+	other.send(proto.TicketHistoryPage, proto.Message{"id": id})
+	if m := other.waitFor(proto.TicketHistoryPage); len(m.Arr("messages")) != 0 || m.Int("next_id") != 0 {
+		t.Fatal("other role read ticket")
 	}
 }

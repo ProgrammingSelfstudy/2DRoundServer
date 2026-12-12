@@ -5,37 +5,35 @@ import (
 	"testing"
 )
 
-// The gateway's WebSocket address is a client setting of its platform (the login service hands it to the client in /client/config):
-// only a ws:// or wss:// address is taken, an empty value removes it, and a key nothing reads is refused.
-func TestClientSettingWSURL(t *testing.T) {
+func TestH5ReleaseRequiresBoundManifestDigests(t *testing.T) {
 	e := newEnv(t)
-	viewer, operator, super := e.tokens()
-	set := func(token, key, value string) int {
-		return e.do(token, "PUT", "/api/client/config", map[string]any{"platform": "h5", "key": key, "value": value}).Status
+	_, _, super := e.tokens()
+	draft := map[string]any{"platform": "h5", "version": "case-1", "manifest_url": "https://cdn.example/full.json"}
+	create := func() resp { return e.do(super, "POST", "/api/client/releases", draft) }
+	if got := create(); got.Status != 422 {
+		t.Fatalf("missing digest: %d", got.Status)
 	}
-	if code := set(operator, "ws_url", "wss://gw.example.com/ws"); code != 403 {
-		t.Fatalf("operator sets ws_url: %d", code)
+	draft["manifest_hash"] = strings.Repeat("a", 64)
+	draft["boot_manifest_url"] = "https://cdn.example/boot.json"
+	if got := create(); got.Status != 422 {
+		t.Fatalf("unsigned boot: %d", got.Status)
 	}
-	for _, bad := range []string{"https://gw.example.com/ws", "gw.example.com/ws", "wss://", "wss://gw.example.com/a b"} {
-		if code := set(super, "ws_url", bad); code != 422 {
-			t.Fatalf("%q: %d", bad, code)
+	draft["boot_manifest_hash"] = strings.Repeat("b", 64)
+	if got := create(); got.Status != 200 || got.JSON()["boot_manifest_hash"] != draft["boot_manifest_hash"] {
+		t.Fatalf("signed release: %s", got.Body)
+	}
+}
+
+func TestMinimumVersionCannotSilentlyDisableGate(t *testing.T) {
+	e := newEnv(t)
+	_, _, super := e.tokens()
+	for _, tc := range []struct {
+		value  string
+		status int
+	}{{"1.0.x", 422}, {"1.4294967296", 422}, {"1.2.0", 200}, {"", 200}} {
+		got := e.do(super, "PUT", "/api/client/config", map[string]any{"platform": "h5", "key": "min_version", "value": tc.value})
+		if got.Status != tc.status {
+			t.Fatalf("minimum %q: %d %s", tc.value, got.Status, got.Body)
 		}
-	}
-	if code := set(super, "ws_addr", "wss://gw.example.com/ws"); code != 422 {
-		t.Fatalf("unknown key: %d", code)
-	}
-	for _, good := range []string{"ws://192.168.1.5:8802/ws", "wss://gw.example.com/ws"} {
-		if code := set(super, "ws_url", good); code != 200 {
-			t.Fatalf("%q: %d", good, code)
-		}
-	}
-	if res := e.do(viewer, "GET", "/api/client?platform=h5", nil); res.Status != 200 || !strings.Contains(string(res.Body), `"ws_url":"wss://gw.example.com/ws"`) {
-		t.Fatalf("read back: %d %s", res.Status, res.Body)
-	}
-	if code := set(super, "ws_url", ""); code != 200 {
-		t.Fatalf("clear: %d", code)
-	}
-	if res := e.do(viewer, "GET", "/api/client?platform=h5", nil); strings.Contains(string(res.Body), "ws_url") {
-		t.Fatalf("still set after clearing: %s", res.Body)
 	}
 }

@@ -6,8 +6,13 @@ Errors are `{"error": "..."}` with the status in the table below.
 
 Run: `go run ./cmd/admin -config configs/dev.yaml`. `admin.jwt_secret` must be a
 private random string of at least 32 characters (the service refuses to start
-otherwise). On the first start, when there is no admin yet, a superadmin `admin` is
-created and its random password is printed once.
+otherwise). Initialize the first administrator with a private pipe on the server. For local development with Bash or Zsh, run:
+```sh
+read -rs admin_password
+printf '%s' "$admin_password" | go run ./cmd/admin -config configs/dev.yaml -init-admin
+unset admin_password
+```
+The initializer works only on a database with no administrators. Production installation uses a masked systemd prompt in the deployment guide.
 
 ## Roles
 

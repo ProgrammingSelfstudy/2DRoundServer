@@ -227,6 +227,40 @@ type skillOpening struct {
 	health       map[int64][2]int64
 }
 
+// ValidateSkillOpening reserves at least three quarters of the wire frame for
+// the native battle intro. Use the largest published hero grade on all ten
+// formation slots, even if some skill names would actually be shared.
+func ValidateSkillOpening(lib *skillbook.Library) error {
+	nameBytes := make(map[int64]int, len(lib.Bindings))
+	for bid, id := range lib.Bindings {
+		if sk := lib.Find(id); sk != nil {
+			encoded, err := json.Marshal(sk.Name)
+			if err != nil {
+				return err
+			}
+			nameBytes[bid] = len(strconv.FormatInt(bid, 10)) + len(encoded) + 4
+		}
+	}
+	var largest int
+	for _, hero := range GameSkillHeroes() {
+		for _, grade := range hero.Stars {
+			n := 0
+			for _, bid := range grade {
+				n += nameBytes[bid]
+			}
+			largest = max(largest, n)
+		}
+	}
+	buffs, err := json.Marshal(lib.BuffNames())
+	if err != nil {
+		return err
+	}
+	if 10*largest+len(buffs)+64 > proto.MaxPayload/4 {
+		return fmt.Errorf("技能名称和状态信息超出战斗首帧预算")
+	}
+	return nil
+}
+
 func (f *fightSim) skillOpening() *skillOpening {
 	if f.book == nil {
 		return nil
@@ -236,7 +270,7 @@ func (f *fightSim) skillOpening() *skillOpening {
 	for _, u := range f.units {
 		hp[u.pos] = [2]int64{u.hp, u.maxHP}
 		for _, bid := range u.skills {
-			if s := u.boundSkill(bid); s != nil {
+			if s := u.boundSkill(bid); s != nil && len(s.Name) <= 64 {
 				names[bid] = s.Name
 			}
 		}
@@ -266,6 +300,15 @@ func withPublishedSkills(intro proto.Message, rounds []fightRound) proto.Message
 		}
 	}
 	out["objects"] = objects
+	// Metadata is cosmetic and optional for older clients. A large existing
+	// encounter must still start with its original stats and gameplay fields.
+	schema, err := proto.LoadSchema()
+	if err == nil {
+		wire, encodeErr := proto.Encode(proto.DefaultOptions(), schema.Recv[20027], out)
+		if encodeErr != nil || len(wire) > proto.MaxPayload {
+			out["string_ext_args"] = intro.Arr("string_ext_args")
+		}
+	}
 	return out
 }
 

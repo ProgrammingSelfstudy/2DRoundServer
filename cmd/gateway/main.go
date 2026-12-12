@@ -60,7 +60,7 @@ func main() {
 	defer closeLog()
 	logger := log.New(logOut, "", log.LstdFlags|log.Lmicroseconds)
 	gw := &gateway.Server{Schema: schema, Codec: codec, Idle: time.Duration(cfg.Gateway.IdleSeconds) * time.Second,
-		LoginTimeout: time.Duration(cfg.Gateway.LoginTimeoutSeconds) * time.Second, MaxConnsPerIP: cfg.Gateway.MaxConnsPerIP, Log: logger, Verbose: *verbose}
+		LoginTimeout: time.Duration(cfg.Gateway.LoginTimeoutSeconds) * time.Second, MaxConnsPerIP: cfg.Gateway.MaxConnsPerIP, MaxConnections: cfg.Gateway.MaxConnections, Log: logger, Verbose: *verbose}
 	gw.Hub = gateway.NewHub()
 	gw.Router = gateway.NewRouter()
 	if cfg.Codec.Confirmed {

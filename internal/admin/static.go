@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -30,6 +31,9 @@ var frameHost = regexp.MustCompile(`^(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])(?::[0
 func h5FrameOrigin(address string) string {
 	u, err := url.Parse(address)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || !frameHost.MatchString(u.Host) {
+		return ""
+	}
+	if u.Scheme == "http" && u.Hostname() != "localhost" && !net.ParseIP(u.Hostname()).IsLoopback() {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host

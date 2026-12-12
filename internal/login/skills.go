@@ -71,9 +71,14 @@ func (s *Server) skillPreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
+	data, err := report.ResponseJSON()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(report)
+	w.Write(data)
 }
 
 func (s *Server) skillDescriptions(w http.ResponseWriter, r *http.Request) {

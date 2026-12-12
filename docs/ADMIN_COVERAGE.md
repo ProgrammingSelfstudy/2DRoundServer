@@ -8,7 +8,7 @@
 
 - `role`：`LoadState/SaveState` 的模块参数；`global`：`LoadGlobal/SaveGlobal` 的模块参数。相同 key 在两个范围出现须分别登记，不按 key 去重。
 - 源码扫描到 **361 处持久化调用、80 项玩家模块、31 项全服模块**；其中三项为动态前缀，代表整族模块而不是一个已存在的数据库行。另检查87个以 `Module`/`Mod` 结尾的字符串模块常量。阶段3新增 `worldlev`；计划中的“约65/31”是估计，不能当验收数量。
-- `table`：98 张显式建表，来自 `internal/store/migrations/*.sql` 和 `store.go` 的启动建表；包括游戏相关表及4张安全/运维表 `admins`、`audit_logs`、`login_tokens`、`schema_migrations`，后者也列出以说明边界。SQLite 自动维护的 `sqlite_sequence` 等内部表不由项目注册，不计入。
+- `table`：106 张显式建表，来自 `internal/store/migrations/*.sql` 和 `store.go` 的启动建表；包括游戏相关表及4张安全/运维表 `admins`、`audit_logs`、`login_tokens`、`schema_migrations`，后者也列出以说明边界。SQLite 自动维护的 `sqlite_sequence` 等内部表不由项目注册，不计入。
 - 下表的范围、键和源码列由 `tools/admincoverage` 扫描结果生成；中文窗口、当前能力、后续处置和原因经人工补充。窗口协议用于定位游戏功能，不等于后台 HTTP 路由。**“当前未接”是待补缺口，不是永久排除；“拟提供”不表示已经实现或已经授权具体写操作。**
 - 本文机器可读表格是覆盖清单；阶段1已在各模块文件的 `init()` 中注册到 `internal/game/adminreg.go` 的 `AdminModules()`。完整性门禁同时核对源码扫描、本文及运行时注册，任一边缺项都失败。测试采用精确的 `(scope,key)` 对比，不能用一个任意 `*` 冒充全覆盖。
 
@@ -85,7 +85,7 @@ go test ./internal/admincoverage ./internal/game -run 'Test(AdminCoverage|Scan|R
 | role | `guildmarket` | 公会宝库个人凭证（26900–26903） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [guildmarket.go](../internal/game/guildmarket.go) |
 | role | `halidom` | 元素信念（22200–22205） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [campaign_speed.go](../internal/game/campaign_speed.go), [halidom.go](../internal/game/halidom.go) |
 | role | `hallows` | 神技（24100–24135） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [campaign_speed.go](../internal/game/campaign_speed.go), [hallows.go](../internal/game/hallows.go) |
-| role | `heaven` | 天界（25200–25232） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [heaven.go](../internal/game/heaven.go) |
+| role | `heaven` | 天界（25200–25232） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [activity_progress.go](../internal/game/activity_progress.go) |
 | role | `heroexpedit` | 英雄远征（24400–24415） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [expedition_progress.go](../internal/game/expedition_progress.go)、[expedition_help.go](../internal/game/expedition_help.go) |
 | role | `holelite` | 节日精英召唤/新春赐福（23220–23222） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [holiday_elite.go](../internal/game/holiday_elite.go) |
 | role | `holyeqm` | 神装实例/洗练/方案（11086–11094、25220–25224） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [holyeqm.go](../internal/store/holyeqm.go) |
@@ -94,7 +94,7 @@ go test ./internal/admincoverage ./internal/game -run 'Test(AdminCoverage|Scan|R
 | role | `horcrux` | 魂器觉醒/强化（11402–11405） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [horcrux.go](../internal/store/horcrux.go) |
 | role | `ladder` | 天梯（24300–24318） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [ladder.go](../internal/game/ladder.go) |
 | role | `levgift` | 升级礼包/全服限量（21200/21201） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [levgift.go](../internal/game/levgift.go) |
-| role | `limitexercise` | 试炼之境（25410–25414） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [limitexercise.go](../internal/game/limitexercise.go) |
+| role | `limitexercise` | 试炼之境（25410–25414） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [activity_progress.go](../internal/game/activity_progress.go) |
 | role | `limitgift` | 养成/等级限时礼包（21210/21211） | 原始JSON、23项礼包状态视图（read）；配置内ID重置（manage） | 已接查看/专用视图/单礼包重置 | 白名单从23项配置生成；4项Kind3仍不发售，清记录不解锁原本未实现的玩法 | [limitgift.go](../internal/game/limitgift.go) |
 | role | `loginday` | 登录天数/登录奖励（10922–10925、21100/21101） | 原始JSON `taken` 列表（read） | 保持只读；不开放重置/编辑 | 领取记录与奖励同事务；删除或改写记录会破坏幂等约束 | [login_day_claim.go](../internal/store/login_day_claim.go) |
 | role | `luckydog` | 幸运锦鲤（28400–28403） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [luckydog.go](../internal/game/luckydog.go) |
@@ -109,7 +109,7 @@ go test ./internal/admincoverage ./internal/game -run 'Test(AdminCoverage|Scan|R
 | role | `privilege` | 特权（24500/24501/24502） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；改到期时间会让已发奖励和有效期对不上，不默认开放 | [privilege.go](../internal/game/privilege.go) |
 | role | `planes` | 秘境（23100–23123） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [planes.go](../internal/game/planes.go) |
 | role | `planesafk` | 长环岛冒险（28600–28626） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [planesafk.go](../internal/game/planesafk.go) |
-| role | `practisetower` | 兔丼监狱个人进度（29100–29107） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [practisetower.go](../internal/game/practisetower.go) |
+| role | `practisetower` | 兔丼监狱个人进度（29100–29107） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [activity_progress.go](../internal/game/activity_progress.go) |
 | role | `presage` | 预知召唤/松果宝藏（16690–16694） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [presage.go](../internal/game/presage.go) |
 | role | `primus` | 霸气修炼（20700–20706） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [primus.go](../internal/game/primus.go) |
 | role | `recruithero` | 新人招募（25100/25101） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [recruithero.go](../internal/game/recruithero.go) |
@@ -129,7 +129,7 @@ go test ./internal/admincoverage ./internal/game -run 'Test(AdminCoverage|Scan|R
 | role | `timesummon` | 限定召唤（23216–23219） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [time_summon.go](../internal/game/time_summon.go) |
 | role | `titlelev` | 称号合成等级（23304） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [titlecompose.go](../internal/game/titlecompose.go) |
 | role | `touchgold` | 点金手（23606/23607） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [touchgold.go](../internal/game/touchgold.go) |
-| role | `trainingcamp` | 训练营（27600–27603） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [trainingcamp.go](../internal/game/trainingcamp.go) |
+| role | `trainingcamp` | 训练营（27600–27603） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [activity_progress.go](../internal/game/activity_progress.go) |
 | role | `treasure` | 幸运/高级探宝（16637–16643） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [daysrank.go](../internal/game/daysrank.go)、[treasure.go](../internal/game/treasure.go) |
 | role | `treasure_shop` | 探宝商城（13403/13405/13407） | 查看当前货架、已兑格子和刷新时间（read） | 在模块数据页签查看 | 兑换时货架、积分与背包一起结算 | [treasure_shop.go](../internal/game/treasure_shop.go) |
 | role | `vedio` | 录像个人收藏/点赞（19901–19908、20034/20036） | 原始JSON查看（read）；无可用重置/编辑 | 查看（模块数据页签）；重置/编辑待白名单审定 | 已接模块只读API/前端；自由编辑/整行删除会破坏进度和领奖约束，不能默认开放 | [vedio.go](../internal/game/vedio.go) |
@@ -145,11 +145,11 @@ go test ./internal/admincoverage ./internal/game -run 'Test(AdminCoverage|Scan|R
 | 范围 | 模块键 | 中文名/对应窗口 | 当前后台能力 | 后续拟提供 | 缺口或限制原因 | 源码依据 |
 | --- | --- | --- | --- | --- | --- | --- |
 | global | `adventure_mine_world` | 空岛灵矿共享占领（20640–20660） | 网关服务锁内只读原始JSON及状态投影（read） | 查看（玩法状态页，经网关）；不提供自由编辑/强制结算 | 共享状态/记录须经服务锁读取；无已审定的强制结算白名单，不改玩法规则 | [adventure_mine.go](../internal/game/adventure_mine.go) |
-| global | `arenachamp` | 本服冠军赛（20250–20282） | Gateway-owned read/season/rank; manage: due-only catch-up | Implemented in 3b; no early settlement | Shared native service lock; mail/state/audit in one admin transaction; repeat is idempotent | [arenachampion.go](../internal/game/arenachampion.go)、[arenachampion_view.go](../internal/game/arenachampion_view.go)、[adminops_settle.go](../internal/game/adminops_settle.go) |
+| global | `arenachamp` | 本服冠军赛（20250–20282） | Gateway-owned read/season/rank; manage: due-only catch-up | Implemented in 3b; no early settlement | Shared native service lock; mail/state/audit in one admin transaction; repeat is idempotent | [arenachampion.go](../internal/game/arenachampion.go)、[arenachampion_view.go](../internal/game/arenachampion_view.go) |
 | global | `arenamany` | 多人竞技场（29000–29035） | Gateway-owned read/season/rank; manage: due-only catch-up | Implemented in 3b; no early settlement | Shared native service lock; mail/state/audit in one admin transaction; repeat is idempotent | [arenamany.go](../internal/game/arenamany.go)、[adminops_settle.go](../internal/game/adminops_settle.go) |
 | global | `arenateam` | 组队竞技场全服赛季（27200–27256） | Gateway-owned read/season/rank; manage: due-only catch-up | Implemented in 3b; no early settlement | Shared native service lock; mail/state/audit in one admin transaction; repeat is idempotent | [arenateam.go](../internal/game/arenateam.go)、[adminops_settle.go](../internal/game/adminops_settle.go) |
-| global | `crossarena` | 跨服竞技场（25600–25618） | Gateway-owned read/season/rank; manage: due-only catch-up | Implemented in 3b; no early settlement | Shared native service lock; mail/state/audit in one admin transaction; repeat is idempotent | [arenachampion.go](../internal/game/arenachampion.go)、[crossarena.go](../internal/game/crossarena.go) |
-| global | `crosschamp` | 跨服冠军赛（26200–26215） | Gateway-owned read/season/rank; manage: due-only catch-up | Implemented in 3b; no early settlement | Shared native service lock; mail/state/audit in one admin transaction; repeat is idempotent | [arenachampion.go](../internal/game/arenachampion.go)、[arenachampion_view.go](../internal/game/arenachampion_view.go)、[adminops_settle.go](../internal/game/adminops_settle.go) |
+| global | `crossarena` | 跨服竞技场（25600–25618） | Gateway-owned read/season/rank; manage: due-only catch-up | Implemented in 3b; no early settlement | Shared native service lock; mail/state/audit in one admin transaction; repeat is idempotent | [crossarena.go](../internal/game/crossarena.go) |
+| global | `crosschamp` | 跨服冠军赛（26200–26215） | Gateway-owned read/season/rank; manage: due-only catch-up | Implemented in 3b; no early settlement | Shared native service lock; mail/state/audit in one admin transaction; repeat is idempotent | [arenachampion.go](../internal/game/arenachampion.go)、[arenachampion_view.go](../internal/game/arenachampion_view.go) |
 | global | `daysrank` | 七天排行（22700–22704） | Gateway-owned read/season/rank; manage: due-only catch-up | Implemented in 3b; no early settlement | Shared native service lock; mail/state/audit in one admin transaction; repeat is idempotent | [daysrank.go](../internal/game/daysrank.go)、[adminops_settle.go](../internal/game/adminops_settle.go) |
 | global | `dial` | 转盘抽奖/记录（16670–16676） | 网关服务锁内只读原始JSON及状态投影（read） | 查看（玩法状态页，经网关）；不提供自由编辑/强制结算 | 共享状态/记录须经服务锁读取；无已审定的强制结算白名单，不改玩法规则 | [dial.go](../internal/game/dial.go) |
 | global | `dramapass` | 推图通关录像/进度榜（13002、13015、13020） | 网关服务锁内只读原始JSON及状态投影（read） | 查看（玩法状态页，经网关）；不提供自由编辑/强制结算 | 共享状态/记录须经服务锁读取；无已审定的强制结算白名单，不改玩法规则 | [drama_pass.go](../internal/game/drama_pass.go) |
@@ -200,6 +200,8 @@ go test ./internal/admincoverage ./internal/game -run 'Test(AdminCoverage|Scan|R
 | table | `drama_hook` | 挂机收益状态 | 表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [017_drama_extras.sql](../internal/store/migrations/017_drama_extras.sql) |
 | table | `drama_milestones` | 推图里程碑领取 | 表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [018_drama_milestones.sql](../internal/store/migrations/018_drama_milestones.sql) |
 | table | `elite_summon` | 精英召唤保底/积分 | 表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [027_elite_summon.sql](../internal/store/migrations/027_elite_summon.sql) |
+| table | `event_mail_deliveries` | 赛事奖励投递凭证 | 内部发奖去重记录 | 保留专用入口/不提供通用表视图 | 内部发奖去重记录 | [082_event_mail_deliveries.sql](../internal/store/migrations/082_event_mail_deliveries.sql) |
+| table | `event_settlements` | 赛事完成凭证 | 内部结算去重记录 | 保留专用入口/不提供通用表视图 | 内部结算去重记录 | [082_event_mail_deliveries.sql](../internal/store/migrations/082_event_mail_deliveries.sql) |
 | table | `events` | 登录/进入/下线事件 | 汇总为日活、登录账号、在线时长、留存（read）；有专用页：运营数据 | 保留专用入口/不提供通用表视图 | 有专用页：运营数据；只统计汇总，不逐条展示玩家行为 | [052_analytics.sql](../internal/store/migrations/052_analytics.sql) |
 | table | `feats_claimed` | 成就领取记录 | 表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [021_feats.sql](../internal/store/migrations/021_feats.sql) |
 | table | `forge_logs` | 锻造屋合成记录 | 表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [044_forge_logs.sql](../internal/store/migrations/044_forge_logs.sql) |
@@ -233,6 +235,7 @@ go test ./internal/admincoverage ./internal/game -run 'Test(AdminCoverage|Scan|R
 | table | `invite_claims` | 邀请奖励领取 | 表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [010_invite.sql](../internal/store/migrations/010_invite.sql) |
 | table | `invite_codes` | 邀请码 | 表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [010_invite.sql](../internal/store/migrations/010_invite.sql) |
 | table | `login_tokens` | 玩家登录凭据 | 不提供：登录凭据 | 保留专用入口/不提供通用表视图 | 不提供：登录凭据 | [001_init.sql](../internal/store/migrations/001_init.sql) |
+| table | `pay_proof_replacements` | 付款凭证替换记录 | 支付凭证审计记录 | 保留专用入口/不提供通用表视图 | 支付凭证审计记录 | [081_order_access.sql](../internal/store/migrations/081_order_access.sql) |
 | table | `payment_tickets` | 一次性支付授权 | 临时支付凭据 | 保留专用入口/不提供通用表视图 | 临时支付凭据 | [079_payment_tickets.sql](../internal/store/migrations/079_payment_tickets.sql) |
 | table | `mail_attachments` | 邮件附件/邮件页 | 全局发件历史附件及领取汇总（read）；表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [001_init.sql](../internal/store/migrations/001_init.sql) |
 | table | `mails` | 邮件主记录/邮件页 | 发件历史、详情及发送（read/write）；表视图注册：只读白名单分页/total；role表含COUNT摘要（read） | 已接API及通用表浏览，不提供任意逐表编辑/清空 | 归属隔离、稳定主键排序；文本上限4KB并标记truncated | [001_init.sql](../internal/store/migrations/001_init.sql) |

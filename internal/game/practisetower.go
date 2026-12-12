@@ -3,6 +3,7 @@ package game
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"sort"
 	"time"
 
@@ -73,6 +74,7 @@ type ptSnap struct {
 }
 
 type ptState struct {
+	activityProgress
 	Day    int64
 	Done   int64 // floors cleared (the highest)
 	At     int64 // when the highest floor was cleared
@@ -145,15 +147,17 @@ func (p *ptSvc) with(s *gateway.Session, fn func(role *store.Role, st *ptState) 
 	if fresh, err := p.st.RoleByID(role.RID); err == nil {
 		role = fresh
 	}
-	st := &ptState{}
-	if _, err := p.st.LoadState(role.RID, ptModule, st); err != nil {
+	st := &ptState{activityProgress: activityProgress{module: ptModule}}
+	if err := st.load(p.st, role.RID, st); err != nil {
 		return err
 	}
-	st.roll(s.Now())
-	if err := fn(role, st); err != nil {
-		return err
+	if st.Day != dayKey(s.Now()) {
+		st.roll(s.Now())
+		if err := st.commit(p.st, role.RID, st, store.ModuleStateChange{}); err != nil {
+			return err
+		}
 	}
-	return p.st.SaveState(role.RID, ptModule, st)
+	return fn(role, st)
 }
 
 func ptBossHP(floor int64) int64 { return ptCfg.Floors[floor-1].Power * ptHPPerPower }
@@ -192,12 +196,9 @@ func (p *ptSvc) rankOf(srv string, rid int64) (rank int64, rows []ptRankRow, err
 	return
 }
 
-func (p *ptSvc) note(role *store.Role, st *ptState) error {
-	mu := adminModuleMutex(p.st, ptRankModule)
-	mu.Lock()
-	defer mu.Unlock()
+func writePractiseRank(db *store.Store, role *store.Role, st *ptState) error {
 	r := &ptRanks{}
-	if _, err := p.st.LoadGlobal(role.SrvID, ptRankModule, r); err != nil {
+	if _, err := db.LoadGlobal(role.SrvID, ptRankModule, r); err != nil {
 		return err
 	}
 	row := ptRankRow{RID: role.RID, Name: role.Name, SrvID: role.SrvID, Lev: int64(role.Lev), Face: int64(role.FaceID), Val: st.Done, At: st.At, Power: st.Power}
@@ -208,14 +209,14 @@ func (p *ptSvc) note(role *store.Role, st *ptState) error {
 			} else {
 				r.Rows[i] = row
 			}
-			return p.st.SaveGlobal(role.SrvID, ptRankModule, r)
+			return db.SaveGlobal(role.SrvID, ptRankModule, r)
 		}
 	}
 	if st.Done == 0 {
 		return nil
 	}
 	r.Rows = append(r.Rows, row)
-	return p.st.SaveGlobal(role.SrvID, ptRankModule, r)
+	return db.SaveGlobal(role.SrvID, ptRankModule, r)
 }
 
 func ptRowMessage(i int, row ptRankRow) proto.Message {
@@ -259,11 +260,14 @@ func (p *ptSvc) buy(s *gateway.Session, _ proto.Message) error {
 		for _, c := range ptPairs(cost.Loss) {
 			spend[c[0]] += c[1]
 		}
-		if err := p.st.Exchange(role.RID, spend, map[int64]int64{}, map[int64]int64{}, map[int64]int64{}); err != nil {
-			return refuse("钻石不足")
-		}
 		st.Bought++
 		st.Time++
+		if err := st.commit(p.st, role.RID, st, store.ModuleStateChange{SpendAssets: spend}); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return refuse("钻石不足或次数已变更")
+			}
+			return err
+		}
 		if err := sendAssets(s, p.st, role.RID); err != nil {
 			return err
 		}
@@ -291,7 +295,7 @@ func (p *ptSvc) redo(s *gateway.Session, _ proto.Message) error {
 		st.Time++
 		st.Snap = nil
 		st.Redo++
-		if err := p.note(role, st); err != nil {
+		if err := st.commit(p.st, role.RID, st, store.ModuleStateChange{After: func(tx *store.Store) error { return writePractiseRank(tx, role, st) }}); err != nil {
 			return err
 		}
 		if err := s.Send(29103, proto.Message{"flag": 1, "msg": ""}); err != nil {
@@ -349,11 +353,14 @@ func (p *ptSvc) fight(s *gateway.Session, req proto.Message) error {
 			"extra_args": []proto.Message{{"param": floor}}, "string_ext_args": []proto.Message{}, "a_object_num": len(team), "actor_role_name": role.Name, "target_role_name": "兔丼狱卒",
 			"suppress": 0, "halo_list": []proto.Message{}, "hallows_list": []proto.Message{{"group": 1, "max": 3, "val": 0}, {"group": 2, "max": 3, "val": 0}},
 		}
+		st.Time--
+		st.Snap = &ptSnap{Done: st.Done, Left: st.Left, At: st.At, Power: st.Power}
+		if err := st.commit(p.st, role.RID, st, store.ModuleStateChange{}); err != nil {
+			return err
+		}
 		if err := s.Send(29101, proto.Message{"flag": 1, "msg": ""}); err != nil {
 			return err
 		}
-		st.Time--
-		st.Snap = &ptSnap{Done: st.Done, Left: st.Left, At: st.At, Power: st.Power}
 		return p.fights.begin(s, role, combatPT, intro, rounds, damage >= hp, func(s *gateway.Session, _ bool) error {
 			return p.settle(s, floor, damage, slots)
 		})
@@ -385,12 +392,15 @@ func (p *ptSvc) settle(s *gateway.Session, floor, damage int64, slots []store.Fo
 		} else {
 			st.Left = hp - damage
 		}
+		ga, gi := dungeonGains(prize)
+		change := store.ModuleStateChange{GainAssets: ga, GainItems: gi}
+		if won {
+			change.After = func(tx *store.Store) error { return writePractiseRank(tx, role, st) }
+		}
+		if err := st.commit(p.st, role.RID, st, change); err != nil {
+			return err
+		}
 		if len(prize) > 0 {
-			ga, gi := map[int64]int64{}, map[int64]int64{}
-			splitGains(guildGains(prize), 1, ga, gi)
-			if err := p.st.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
-				return err
-			}
 			if err := sendAssets(s, p.st, role.RID); err != nil {
 				return err
 			}
@@ -426,9 +436,6 @@ func (p *ptSvc) settle(s *gateway.Session, floor, damage int64, slots []store.Fo
 			return err
 		}
 		if won {
-			if err := p.note(role, st); err != nil {
-				return err
-			}
 			if rank, _, err := p.rankOf(role.SrvID, role.RID); err == nil {
 				if err := s.Send(29106, proto.Message{"role_rank": rank}); err != nil {
 					return err

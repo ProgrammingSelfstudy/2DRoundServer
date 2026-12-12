@@ -2,6 +2,7 @@ package game
 
 import (
 	"encoding/json"
+	"errors"
 	"sort"
 	"strconv"
 
@@ -188,6 +189,7 @@ func (h *heavenSvc) challenge(s *gateway.Session, req proto.Message) error {
 func (h *heavenSvc) settle(s *gateway.Session, ch, order int64, facts heavenFacts, won bool) error {
 	return h.with(s, func(role *store.Role, st *heavenState) error {
 		cu := heavenCfg.custom[hkey(ch, order)]
+		won = won && h.left(st) > 0
 		facts.won = won
 		if facts.hpN > 0 {
 			facts.hpPerMill = facts.hpSum * 10 / facts.hpN
@@ -210,7 +212,10 @@ func (h *heavenSvc) settle(s *gateway.Session, ch, order int64, facts heavenFact
 			if first {
 				award = append(award, cu.First...)
 			}
-			if err := h.gain(s, role, award); err != nil {
+			if err := h.exchange(st, role.RID, nil, award); err != nil {
+				return err
+			}
+			if err := h.pushBalances(s, role.RID); err != nil {
 				return err
 			}
 		}
@@ -252,7 +257,10 @@ func (h *heavenSvc) sweep(s *gateway.Session, req proto.Message) error {
 			return refuse("挑战次数不足")
 		}
 		st.Used++
-		if err := h.gain(s, role, cu.Auto); err != nil {
+		if err := h.exchange(st, role.RID, nil, cu.Auto); err != nil {
+			return err
+		}
+		if err := h.pushBalances(s, role.RID); err != nil {
 			return err
 		}
 		if err := s.Send(25208, proto.Message{"code": 1, "msg": "扫荡成功", "count": h.left(st)}); err != nil {
@@ -400,36 +408,26 @@ func (h *heavenSvc) pull(s *gateway.Session, req proto.Message) error {
 		if d.DayCount+times > g.DayLimit {
 			return refuse("今日维修次数已达上限")
 		}
-		switch {
-		case way == 1:
+		var cost [][]int64
+		switch way {
+		case 1:
 			if times != 1 || d.FreeDay == now {
 				return refuse("今日免费维修已使用")
 			}
 			d.FreeDay = now
-		case way == 2:
-			cost := g.ItemOnce
+		case 2:
+			cost = g.ItemOnce
 			if times == 10 {
 				cost = g.ItemTen
 			}
-			paid, err := h.pay(s, role, cost, 1)
-			if err != nil {
-				return err
-			}
-			if !paid {
-				return refuse("道具不足")
-			}
-		default:
+		case 3:
 			gold := g.GoldOnce
 			if times == 10 {
 				gold = g.GoldTen
 			}
-			paid, err := h.pay(s, role, [][]int64{{3, gold}}, 1)
-			if err != nil {
-				return err
-			}
-			if !paid {
-				return refuse("钻石不足")
-			}
+			cost = [][]int64{{3, gold}}
+		default:
+			return refuse("无法维修")
 		}
 		rng := newRng()
 		var prize [][]int64
@@ -451,12 +449,22 @@ func (h *heavenSvc) pull(s *gateway.Session, req proto.Message) error {
 			}
 		}
 		prize = append(prize, g.GainOnce...)
-		for _, p := range g.GainOnce {
-			_ = p
-		}
 		d.Pulls += times
 		d.DayCount += times
-		if err := h.gain(s, role, prize); err != nil {
+		if err := h.exchange(st, role.RID, cost, prize); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				switch way {
+				case 2:
+					return refuse("道具不足或维修进度已变更")
+				case 3:
+					return refuse("钻石不足或维修进度已变更")
+				default:
+					return refuse("维修进度已变更")
+				}
+			}
+			return err
+		}
+		if err := h.pushBalances(s, role.RID); err != nil {
 			return err
 		}
 		return s.Send(25217, proto.Message{"group_id": gid, "times": times, "recruit_type": way, "rewards": rewards})
@@ -500,6 +508,9 @@ func (h *heavenSvc) setLucky(s *gateway.Session, req proto.Message) error {
 			next[strconv.FormatInt(l.Int("pos"), 10)] = id
 		}
 		d.Lucky = next
+		if err := st.commit(h.st, role.RID, st, store.ModuleStateChange{}); err != nil {
+			return err
+		}
 		return s.Send(25230, proto.Message{"flag": 1, "msg": "设置成功"})
 	})
 }
@@ -524,7 +535,10 @@ func (h *heavenSvc) dialAward(s *gateway.Session, req proto.Message) error {
 				return refuse("维修次数不足")
 			}
 			d.Awards[k] = true
-			if err := h.gain(s, role, a.Reward); err != nil {
+			if err := h.exchange(st, role.RID, nil, a.Reward); err != nil {
+				return err
+			}
+			if err := h.pushBalances(s, role.RID); err != nil {
 				return err
 			}
 			return s.Send(25231, proto.Message{"flag": 1, "msg": "领取成功"})

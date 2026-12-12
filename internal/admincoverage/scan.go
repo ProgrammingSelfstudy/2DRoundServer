@@ -200,7 +200,9 @@ func scanPackage(root, dir string) (Inventory, error) {
 				scope = "role"
 			case "CommitModuleState":
 				scope, moduleArg, validArgs = "role", 0, len(c.Args) >= 2
-			case "LoadGlobal", "SaveGlobal":
+			case "SaveGlobalIfCurrent":
+				scope, validArgs = "global", len(c.Args) == 4
+			case "LoadGlobal", "SaveGlobal", "LoadGlobalSnapshot":
 				scope = "global"
 			default:
 				return true

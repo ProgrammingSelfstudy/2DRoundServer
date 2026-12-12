@@ -74,46 +74,53 @@ func (s *Store) ClearStoneDungeon(rid, id int64, assets, items, firstAssets, fir
 // ModuleStateChange describes a transition from an observed module document.
 // Previous is empty when RoleModule found no document for the role.
 type ModuleStateChange struct {
-	RID                   int64
-	Previous              json.RawMessage
-	Next                  any
-	GainAssets, GainItems map[int64]int64
+	RID                     int64
+	Previous                json.RawMessage
+	Next                    any
+	GainAssets, GainItems   map[int64]int64
+	SpendAssets, SpendItems map[int64]int64
+	After                   func(*Store) error
 }
 
 // CommitModuleState applies the transitions and credits together. A stale
 // document rolls back the whole transaction, including any other role's gains.
 func (s *Store) CommitModuleState(module string, changes ...ModuleStateChange) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, change := range changes {
-		data, err := json.Marshal(change.Next)
-		if err != nil {
-			return err
-		}
-		var res sql.Result
-		if len(change.Previous) == 0 {
-			res, err = tx.Exec(`INSERT INTO module_state(rid,module,data) VALUES(?,?,?)
+	return s.withTransaction(func(scoped *Store, tx *sql.Tx) error {
+		for _, change := range changes {
+			data, err := json.Marshal(change.Next)
+			if err != nil {
+				return err
+			}
+			var res sql.Result
+			if len(change.Previous) == 0 {
+				res, err = tx.Exec(`INSERT INTO module_state(rid,module,data) VALUES(?,?,?)
 				ON CONFLICT(rid,module) DO NOTHING`, change.RID, module, string(data))
-		} else {
-			res, err = tx.Exec(`UPDATE module_state SET data=? WHERE rid=? AND module=? AND data=?`,
-				string(data), change.RID, module, string(change.Previous))
+			} else {
+				res, err = tx.Exec(`UPDATE module_state SET data=? WHERE rid=? AND module=? AND data=?`,
+					string(data), change.RID, module, string(change.Previous))
+			}
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return ErrConflict
+			}
+			if err := spendTx(tx, change.RID, change.SpendAssets, change.SpendItems); err != nil {
+				return err
+			}
+			if err := creditTx(tx, change.RID, change.GainAssets, change.GainItems); err != nil {
+				return err
+			}
+			if change.After != nil {
+				if err := change.After(scoped); err != nil {
+					return err
+				}
+			}
 		}
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			return ErrConflict
-		}
-		if err := creditTx(tx, change.RID, change.GainAssets, change.GainItems); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }

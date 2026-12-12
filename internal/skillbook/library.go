@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 //go:embed config.json
@@ -65,10 +66,29 @@ func (l *Library) Binding(id string) int64 {
 	return 0
 }
 
+// These limits apply when editing. Older publications can still be opened and corrected.
+func validateDraftSize(skill Skill) error {
+	if !utf8.ValidString(skill.Name) || strings.TrimSpace(skill.Name) == "" || len(skill.Name) > 64 || strings.ContainsAny(skill.Name, "\r\n\t") {
+		return errors.New("技能名称须为 1 至 64 字节的单行文字")
+	}
+	if len(skill.Targets) > 16 || len(skill.Effects) > 32 || len(skill.Mods) > 32 {
+		return errors.New("单个技能最多支持 16 个目标组、32 个效果和 32 个属性修正")
+	}
+	if len(skill.Desc) > 4096 || len(skill.Note) > 4096 {
+		return errors.New("技能描述或备注超过 4096 字节")
+	}
+	for _, group := range skill.Targets {
+		if len(group.ID) > 64 {
+			return errors.New("目标组名称不能超过 64 字节")
+		}
+	}
+	return nil
+}
+
 // Edit copies the mutable collections so an in-flight fight keeps its original revision.
 func (l *Library) Edit(skill Skill, bid int64) (*Library, error) {
-	if strings.TrimSpace(skill.Name) == "" {
-		return nil, errors.New("请输入技能名称")
+	if err := validateDraftSize(skill); err != nil {
+		return nil, err
 	}
 	idx := slices.IndexFunc(l.Config.Skills, func(s Skill) bool { return s.ID == skill.ID })
 	if idx < 0 {
@@ -105,8 +125,8 @@ func (l *Library) EditSlot(bid int64, template string, skill Skill) (*Library, e
 	if bid <= 0 || source == nil || source.Template != "" || source.Kind != skill.Kind {
 		return nil, errors.New("请选择同类型的技能模板")
 	}
-	if strings.TrimSpace(skill.Name) == "" {
-		return nil, errors.New("请输入技能名称")
+	if err := validateDraftSize(skill); err != nil {
+		return nil, err
 	}
 	skill.ID = fmt.Sprintf("hero_slot_%d", bid)
 	skill.Template = template

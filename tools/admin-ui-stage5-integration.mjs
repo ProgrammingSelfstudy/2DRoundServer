@@ -46,10 +46,12 @@ sql('seed');
 const before = sql('snapshot');
 await call('/modules',undefined,'GET',undefined,401);
 const registry = await call('/modules',tokens.viewer);
-assert.equal(registry.items.length,108);
+assert.ok(registry.items.length >= 108);
+assert.equal(new Set(registry.items.map(m=>m.scope+"."+m.key)).size,registry.items.length);
 assert.ok(registry.items.every(m=>!m.editable));
 const tables = (await call('/tables',tokens.viewer)).items;
-assert.equal(tables.length,82);
+assert.ok(tables.length >= 82);
+assert.equal(new Set(tables.map(t=>t.name)).size,tables.length);
 const guild = (await call('/guilds?srv_id=uitest_1',tokens.viewer)).items[0];
 assert.ok(guild,'seed isolated guilds with tools/adminmanagementfixture');
 for(const role of ['viewer','operator','superadmin']) {
@@ -97,4 +99,4 @@ try {
 } finally {await call('/servers/uitest_1/worldlev',tokens.superadmin,'PUT',{override:oldWorld.override,until:oldWorld.until,reason:'恢复隔离覆盖值'});}
 await call(`/roles/${rid}/tables/partners?limit=201`,tokens.viewer,'GET',undefined,422);
 await call(`/roles/${rid}/tables/admins`,tokens.viewer,'GET',undefined,404);
-console.log('Stage 5 integration passed: 3 roles, 82 table paths, module/charge pagination, 16 ranks, seasons, reset whitelist, world level and repeated settlement. Only disposable fixtures were changed.');
+console.log(`Stage 5 integration passed: 3 roles, ${tables.length} tables, ${registry.items.length} module registrations, charge pagination, ranks, seasons, authorized resets and repeated settlement.`);

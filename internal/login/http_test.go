@@ -21,7 +21,9 @@ func newTestLogin(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return &Server{Store: st, Cfg: config.Default(), Log: log.New(io.Discard, "", 0)}
+	cfg := config.Default()
+	cfg.LoginHTTP.LegacyQueryCredentials = true
+	return &Server{Store: st, Cfg: cfg, Log: log.New(io.Discard, "", 0)}
 }
 
 func newTestServer(t *testing.T) (*Server, *httptest.Server) {
@@ -235,9 +237,9 @@ func TestH5TokenBelongsToTheH5Account(t *testing.T) {
 	if err != nil || oacc.Platform != "symlf" || oacc.ID == acc.ID {
 		t.Fatalf("the plain token resolves to %+v, %v (H5 account %d)", oacc, err, acc.ID)
 	}
-	// a second call finds the account again instead of creating another, a token per call
-	if again := token("&client=h5"); again == h5 {
-		t.Fatal("the same token was issued twice")
+	// An authenticated guest retry renews the same credential and cannot grow the token table.
+	if again := token("&client=h5"); again != h5 {
+		t.Fatal("guest renewal created another token")
 	} else if a2, err := s.Store.AccountByToken(again); err != nil || a2.ID != acc.ID {
 		t.Fatalf("second H5 token resolves to %+v, %v", a2, err)
 	}

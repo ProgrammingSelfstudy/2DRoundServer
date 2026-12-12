@@ -1,6 +1,7 @@
 package login
 
 import (
+	"hash/maphash"
 	"net"
 	"net/http"
 	"runtime"
@@ -34,20 +35,20 @@ func (s *Server) authenticated(r *http.Request) (*store.Account, error) {
 	return acc, nil
 }
 
-// Bound both the number of hashes running and the accounting memory used by
-// a burst of unique names. The two counters share one fixed time window.
 type loginFailure struct {
-	fails   int
-	until   time.Time
-	touched time.Time
+	fails int
+	until time.Time
 }
 
+// Request buckets reset each minute. Password failures are tracked separately per account and client address.
 type loginAdmission struct {
-	mu       sync.Mutex
-	reset    time.Time
-	counts   map[string]int
-	failures map[string]*loginFailure
-	running  int
+	mu         sync.Mutex
+	reset      time.Time
+	seed       maphash.Seed
+	ipCounts   [8192]uint8
+	userCounts [8192]uint8
+	failures   map[string]*loginFailure
+	running    int
 }
 
 func requestClientHost(r *http.Request) string {
@@ -72,7 +73,11 @@ func (a *loginAdmission) enter(w http.ResponseWriter, r *http.Request, platform,
 	defer a.mu.Unlock()
 	now := time.Now()
 	if !now.Before(a.reset) {
-		a.counts = make(map[string]int)
+		if a.seed == (maphash.Seed{}) {
+			a.seed = maphash.MakeSeed()
+		}
+		clear(a.ipCounts[:])
+		clear(a.userCounts[:])
 		a.reset = now.Add(time.Minute)
 	}
 	if f := a.failures[failKey]; f != nil {
@@ -85,23 +90,15 @@ func (a *loginAdmission) enter(w http.ResponseWriter, r *http.Request, platform,
 			delete(a.failures, failKey)
 		}
 	}
-	if len(a.counts) >= 8192 {
-		for k, c := range a.counts {
-			if c <= 1 {
-				delete(a.counts, k)
-				if len(a.counts) < 6144 {
-					break
-				}
-			}
-		}
-	}
-	if a.running >= max(2, min(8, runtime.GOMAXPROCS(0))) || len(a.counts) >= 8192 || a.counts[ipKey] >= 120 || a.counts[userKey] >= 20 {
+	ipBucket := maphash.String(a.seed, ipKey) % uint64(len(a.ipCounts))
+	userBucket := maphash.String(a.seed, userKey) % uint64(len(a.userCounts))
+	if a.running >= max(2, min(8, runtime.GOMAXPROCS(0))) || a.ipCounts[ipBucket] >= 120 || a.userCounts[userBucket] >= 20 {
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "登录繁忙，请稍后再试", http.StatusTooManyRequests)
 		return false
 	}
-	a.counts[userKey]++
-	a.counts[ipKey]++
+	a.userCounts[userBucket]++
+	a.ipCounts[ipBucket]++
 	a.running++
 	return true
 }
@@ -133,7 +130,6 @@ func (a *loginAdmission) recordFailure(r *http.Request, platform, user string) {
 		a.failures[key] = f
 	}
 	f.fails++
-	f.touched = now
 	f.until = now.Add(15 * time.Minute)
 }
 

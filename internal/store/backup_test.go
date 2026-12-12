@@ -164,3 +164,53 @@ func TestBackupNowAndDue(t *testing.T) {
 		t.Fatal("two hours later one is due")
 	}
 }
+
+func TestConcurrentBackupsPublishIndependentVerifiedFiles(t *testing.T) {
+	s, dir := openFile(t)
+	other, err := Open(filepath.Join(dir, "live", "game.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	fixed := time.Now()
+	s.now = func() time.Time { return fixed }
+	other.now = s.now
+	type result struct {
+		path string
+		err  error
+	}
+	results := make(chan result, 2)
+	for _, handle := range []*Store{s, other} {
+		go func() { p, _, e := handle.BackupNow(filepath.Join(dir, "backups"), 3); results <- result{p, e} }()
+	}
+	a, b := <-results, <-results
+	if a.err != nil || b.err != nil || a.path == b.path {
+		t.Fatalf("backups: %+v %+v", a, b)
+	}
+	for _, p := range []string{a.path, b.path} {
+		if err := verifyDatabase(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOpenRepairsLegacyDatabasePermissions(t *testing.T) {
+	_, dir := openFile(t)
+	path := filepath.Join(dir, "live", "game.db")
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.Chmod(path+suffix, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		st, err := os.Stat(path + suffix)
+		if err != nil || st.Mode().Perm() != 0600 {
+			t.Fatalf("%q: %v %v", suffix, st, err)
+		}
+	}
+}

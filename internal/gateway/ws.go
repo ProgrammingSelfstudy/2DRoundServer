@@ -55,7 +55,7 @@ func (s *Server) WSHandler(o WSOptions) http.Handler {
 			http.Error(w, "gateway busy", http.StatusServiceUnavailable)
 			return
 		}
-		defer s.wg.Done()
+		defer s.releaseConnection()
 
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 			OriginPatterns:  o.OriginPatterns,

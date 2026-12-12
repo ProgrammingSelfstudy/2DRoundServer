@@ -66,6 +66,11 @@ func settleGlobal(st *store.Store, srv, key string, now time.Time, op AdminOpera
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	err = st.AdminTransaction(func(tx *store.Store) error {
+		if key == caModule || key == champModule || key == "crosschamp" {
+			if err := tx.LockGlobalWrite(srv, key); err != nil {
+				return err
+			}
+		}
 		raw, found, err := tx.GlobalModule(srv, key)
 		if err != nil {
 			return err
@@ -75,6 +80,9 @@ func settleGlobal(st *store.Store, srv, key string, now time.Time, op AdminOpera
 			if err = json.Unmarshal(raw, state); err != nil {
 				return err
 			}
+		}
+		if champ, ok := state.(*champState); ok {
+			champ.source = string(raw)
 		}
 		status, err := globalSeason(tx, srv, state, o.service, now)
 		if err != nil {
@@ -177,17 +185,17 @@ func runGlobalSettlement(st *store.Store, srv string, state, service any, now ti
 		if !ok {
 			return &opsError{503, "champion service unavailable"}
 		}
-		svc := &champSvc{st: st, hub: live.hub, rng: live.rng, now: live.now, module: champModule, cmds: live.cmds, days: live.days, startHour: live.startHour, startMin: live.startMin, awards: live.awards, entrants: live.entrants, cross: live.cross}
+		svc := &champSvc{st: st, hub: live.hub, rng: live.rng, now: live.now, module: champModule, cmds: live.cmds, days: live.days, startHour: live.startHour, startMin: live.startMin, awards: live.awards, cross: live.cross}
 		if live.cross {
 			svc.module = "crosschamp"
 		}
-		if _, err := svc.advance(srv, b, live.now()); err != nil {
+		if _, err := svc.advance(srv, b, now); err != nil {
 			return err
 		}
-		if live.cross {
-			return st.SaveGlobal(srv, "crosschamp", b)
+		if b.Ev.Done {
+			return nil
 		}
-		return st.SaveGlobal(srv, champModule, b)
+		return svc.save(srv, b)
 	}
 	return &opsError{405, "module is read-only; no authorized settlement"}
 }

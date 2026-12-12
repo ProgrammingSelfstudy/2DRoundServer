@@ -237,13 +237,13 @@ func guildRanking(st *store.Store, srvID string) ([]store.GuildRow, map[int64]in
 		return nil, nil, err
 	}
 	power := map[int64]int64{}
+	members, err := st.GuildMembersByServer(srvID)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, g := range guilds {
-		members, err := st.MembersOf(g.GID)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, m := range members {
-			power[g.GID] += rolePower(heroes[m.RID])
+		for _, rid := range members[g.GID] {
+			power[g.GID] += rolePower(heroes[rid])
 		}
 	}
 	sort.SliceStable(guilds, func(i, j int) bool {
@@ -257,6 +257,26 @@ func guildRanking(st *store.Store, srvID string) ([]store.GuildRow, map[int64]in
 		guilds = guilds[:rankMaxLen]
 	}
 	return guilds, power, nil
+}
+
+type guildRankSnapshot struct {
+	mu    sync.Mutex
+	at    int64
+	list  []store.GuildRow
+	power map[int64]int64
+}
+
+func (b *guildRankSnapshot) get(st *store.Store, server string, now int64) ([]store.GuildRow, map[int64]int64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.power == nil || now < b.at || now-b.at >= rankSnapshot {
+		list, power, err := guildRanking(st, server)
+		if err != nil {
+			return nil, nil, err
+		}
+		b.list, b.power, b.at = list, power, now
+	}
+	return b.list, b.power, nil
 }
 
 // RegisterRank registers the rankings: 12900 (a list), 12901 (when it was last
@@ -289,12 +309,14 @@ func RegisterRank(r *gateway.Router, st *store.Store) {
 			"time": key.snapshotTime(), "my_idx": myIdx, "lev": role.Lev, "face_id": role.FaceID, "avatar_bid": 0, "name": role.Name,
 			"my_val1": myVal, "my_val2": 0, "my_val3": 0, "rank_list": rows})
 	})
+	var guildBoards sync.Map // server ID -> *guildRankSnapshot
 	r.Handle(12903, func(s *gateway.Session, req proto.Message) error {
 		role := s.Role()
 		if role == nil {
 			return nil
 		}
-		list, power, err := guildRanking(st, role.SrvID)
+		board, _ := guildBoards.LoadOrStore(role.SrvID, &guildRankSnapshot{})
+		list, power, err := board.(*guildRankSnapshot).get(st, role.SrvID, s.Now().Unix())
 		if err != nil {
 			return err
 		}
@@ -318,16 +340,9 @@ func RegisterRank(r *gateway.Router, st *store.Store) {
 			if int64(i+1) < start || int64(len(rows)) >= num {
 				continue
 			}
-			leader, err := st.RoleByID(x.LeaderRID)
-			if err != nil {
-				return err
-			}
 			row := proto.Message{"name": x.Name, "lev": x.Lev, "members_num": x.Members, "members_max": guildCapacity(x.Lev),
 				"leader_name": x.LeaderName, "power": power[x.GID], "idx": i + 1, "leader_rid": x.LeaderRID, "leader_srvid": x.SrvID,
-				"leader_face": 0, "leader_lev": 0, "leader_avatar_bid": 0, "leader_look_id": 0, "leader_face_update_time": 0, "leader_face_file": ""}
-			if leader != nil {
-				row["leader_face"], row["leader_lev"] = leader.FaceID, leader.Lev
-			}
+				"leader_face": x.LeaderFace, "leader_lev": x.LeaderLevel, "leader_avatar_bid": 0, "leader_look_id": 0, "leader_face_update_time": 0, "leader_face_file": ""}
 			rows = append(rows, row)
 		}
 		out["num"], out["rank_list"] = len(rows), rows

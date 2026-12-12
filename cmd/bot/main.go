@@ -115,8 +115,7 @@ func want(cond bool, what string) error {
 }
 
 func token(base, user, pass string) (string, error) {
-	u := base + "/userlogin/userLogins2?username=" + url.QueryEscape(user) + "&password=" + url.QueryEscape(pass)
-	resp, err := http.Get(u)
+	resp, err := http.PostForm(base+"/userlogin/userLogins2", url.Values{"username": {user}, "password": {pass}})
 	if err != nil {
 		return "", err
 	}

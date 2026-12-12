@@ -10,6 +10,15 @@ import (
 	"2droundserver/internal/store"
 )
 
+func orderNumber(t *testing.T, link string) string {
+	t.Helper()
+	path, key, ok := strings.Cut(link, "#")
+	if !ok || key == "" {
+		t.Fatal("checkout link has no private fragment")
+	}
+	return strings.TrimPrefix(path, "http://pay.test/pay/order/")
+}
+
 func TestChargeTiersAndOrders(t *testing.T) {
 	e := newGameEnv(t, time.Minute)
 	e.connect = serveTestPipe(t, e.gw, true)
@@ -39,7 +48,7 @@ func TestChargeTiersAndOrders(t *testing.T) {
 	if r.Int("code") != 1 || !strings.HasPrefix(r.Str("url"), "http://pay.test/pay/order/P") {
 		t.Fatalf("10947 for a diamond tier: %v", r)
 	}
-	no := strings.TrimPrefix(r.Str("url"), "http://pay.test/pay/order/")
+	no := orderNumber(t, r.Str("url"))
 	c.send(10947, proto.Message{"charge_id": 30001, "notify_url": ""})
 	r = c.waitFor(10947)
 	if r.Int("code") != 1 || !strings.HasPrefix(r.Str("url"), "http://pay.test/pay/order/P") {
@@ -48,7 +57,7 @@ func TestChargeTiersAndOrders(t *testing.T) {
 	if n, _ := e.st.PendingPayOrders(role.RID); n != 2 {
 		t.Fatalf("%d orders wait after the QR order", n)
 	}
-	if err := e.st.CancelPayOrder(strings.TrimPrefix(r.Str("url"), "http://pay.test/pay/order/"), "t", ""); err != nil {
+	if err := e.st.CancelPayOrder(orderNumber(t, r.Str("url")), "t", ""); err != nil {
 		t.Fatal(err)
 	}
 	o, err := e.st.PayOrderByNo(no)
@@ -649,7 +658,7 @@ func TestDimeGiftOnlyUnlocksAfterManualConfirmation(t *testing.T) {
 	if msg.Int("code") != 1 {
 		t.Fatalf("dime order: %v", msg)
 	}
-	no := strings.TrimPrefix(msg.Str("url"), "http://pay.test/pay/order/")
+	no := orderNumber(t, msg.Str("url"))
 	o, err := e.st.PayOrderByNo(no)
 	if err != nil || o.Status != store.PayWaiting || o.AmountCents != 10 || o.ChargeID != oneDimeCharge || o.OfferID != oneCentOffer {
 		t.Fatalf("dime order: %+v, %v", o, err)
@@ -720,7 +729,7 @@ func TestFireGiftOrdersPreserveTheAwardAcrossExpiry(t *testing.T) {
 		if msg.Int("code") != 1 {
 			t.Fatalf("create offer %d: %v", award, msg)
 		}
-		no := strings.TrimPrefix(msg.Str("url"), "http://pay.test/pay/order/")
+		no := orderNumber(t, msg.Str("url"))
 		o, err := e.st.PayOrderByNo(no)
 		if err != nil || o.Status != store.PayWaiting || o.AmountCents != 600 || o.OfferID != award {
 			t.Fatalf("offer order: %+v, %v", o, err)

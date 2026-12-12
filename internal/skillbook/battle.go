@@ -82,23 +82,26 @@ type event struct {
 }
 
 type battle struct {
-	native   NativeStatuses
-	hitBonus func(actor, target int, skill string, hp, maxHP int64) int64
-	c        *Config
-	rng      *rand.Rand
-	units    []*fighter
-	skills   [2]map[string]*Skill // by team
-	states   map[string]*Status
-	round    int
-	depth    int
-	out      []Event
-	casts    int
-	rootCast int
-	first    int // the team that wins ties this battle, by coin
+	native    NativeStatuses
+	hitBonus  func(actor, target int, skill string, hp, maxHP int64) int64
+	c         *Config
+	rng       *rand.Rand
+	units     []*fighter
+	skills    [2]map[string]*Skill // by team
+	states    map[string]*Status
+	round     int
+	depth     int
+	out       []Event
+	events    int // cumulative, including events already drained by the replay runtime
+	exhausted bool
+	casts     int
+	rootCast  int
+	first     int // the team that wins ties this battle, by coin
 }
 
 // castBudget bounds a battle: a chain can fan out at every depth, so the depth alone is not a limit.
 const castBudget = 4000
+const eventBudget = 4096
 
 func (b *battle) count(team int) (n int) {
 	for _, f := range b.units {
@@ -112,6 +115,11 @@ func (b *battle) count(team int) (n int) {
 func (b *battle) over() bool { return b.count(0) == 0 || b.count(1) == 0 }
 
 func (b *battle) emit(e Event) {
+	if b.events >= eventBudget {
+		b.exhausted = true
+		return
+	}
+	b.events++
 	e.Seq, e.Round, e.Depth, e.RootCast = len(b.out)+1, b.round, b.depth, b.rootCast
 	b.out = append(b.out, e)
 }
@@ -371,7 +379,8 @@ func (b *battle) roll(chance int) bool {
 
 // cast locks every group first, then runs the effects in order. A target that dies midway is not replaced.
 func (b *battle) cast(f *fighter, s *Skill, ev event, depth int) {
-	if b.casts++; b.casts > castBudget {
+	if b.casts++; b.casts > castBudget || b.events >= eventBudget {
+		b.exhausted = true
 		return
 	}
 	groups := map[string][]*fighter{}
@@ -414,6 +423,10 @@ func (b *battle) cast(f *fighter, s *Skill, ev event, depth int) {
 	b.emit(e)
 	for _, x := range s.Effects {
 		for _, t := range groups[x.Group] {
+			if b.events >= eventBudget {
+				b.exhausted = true
+				return
+			}
 			b.apply(f, t, s, x, depth)
 		}
 	}
@@ -429,6 +442,10 @@ func (b *battle) apply(f, t *fighter, s *Skill, x Effect, depth int) {
 	switch x.Kind {
 	case "damage":
 		for range max(1, x.Hits) {
+			if b.events >= eventBudget {
+				b.exhausted = true
+				return
+			}
 			if t.hp <= 0 {
 				return
 			}
@@ -598,6 +615,9 @@ func (b *battle) lose(f, t *fighter, n int64, ev Event) {
 
 // fire runs the matching passives: units in speed order, then skill slots.
 func (b *battle) fire(ev event) {
+	if b.exhausted {
+		return
+	}
 	owners := slices.Clone(b.units)
 	slices.SortStableFunc(owners, func(x, y *fighter) int {
 		return cmp.Or(cmp.Compare(b.get(y, "speed"), b.get(x, "speed")), cmp.Compare(x.team^b.first, y.team^b.first), cmp.Compare(x.cell, y.cell))

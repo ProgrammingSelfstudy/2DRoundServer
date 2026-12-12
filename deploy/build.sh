@@ -12,5 +12,6 @@ for svc in loginhttp gateway admin; do
 done
 cp configs/prod.example.yaml configs/ace-five-targets.json "$OUT/configs/"
 cp deploy/Caddyfile deploy/2dround-*.service deploy/README.md "$OUT/"
-tar -czf deploy/2dround-server-linux-"$ARCH".tar.gz -C "$OUT" .
+# Avoid including macOS AppleDouble files in the Linux archive.
+COPYFILE_DISABLE=1 tar -czf deploy/2dround-server-linux-"$ARCH".tar.gz -C "$OUT" .
 echo "built deploy/2dround-server-linux-$ARCH.tar.gz"

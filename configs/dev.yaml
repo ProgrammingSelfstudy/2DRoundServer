@@ -1,6 +1,7 @@
 db_path: data/2droundserver.db
 
 login_http:
+  legacy_query_credentials: true
   addr: 127.0.0.1:8081
   auto_register: true
   token_ttl_hours: 24

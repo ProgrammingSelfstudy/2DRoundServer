@@ -86,6 +86,8 @@ type Server struct {
 	// (0 = the same as Idle): clients that connect and say nothing are dropped early.
 	LoginTimeout     time.Duration
 	MaxPendingLogins int
+	MaxConnections   int
+	reserved         int
 	pendingLogins    int
 	// Verbose logs every received and sent command (id and size, never payload contents).
 	Verbose bool
@@ -116,6 +118,9 @@ func (s *Server) init() {
 	}
 	if s.Router == nil {
 		s.Router = NewRouter()
+	}
+	if s.MaxConnections <= 0 {
+		s.MaxConnections = 4096
 	}
 	if s.MaxPendingLogins <= 0 {
 		s.MaxPendingLogins = 256
@@ -152,7 +157,7 @@ func (s *Server) Serve(ln net.Listener) error {
 		}
 		accepted := time.Now()
 		go func() {
-			defer s.wg.Done()
+			defer s.releaseConnection()
 			s.handleConn(c, accepted)
 		}()
 	}
@@ -189,12 +194,20 @@ func clientIP(c net.Conn) string {
 func (s *Server) reserveLogin() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing || s.pendingLogins >= s.MaxPendingLogins {
+	if s.closing || s.pendingLogins >= s.MaxPendingLogins || s.reserved >= s.MaxConnections {
 		return false
 	}
 	s.wg.Add(1)
 	s.pendingLogins++
+	s.reserved++
 	return true
+}
+
+func (s *Server) releaseConnection() {
+	s.mu.Lock()
+	s.reserved--
+	s.mu.Unlock()
+	s.wg.Done()
 }
 
 func (s *Server) releaseLogin() {
@@ -236,6 +249,9 @@ func (s *Server) handleConn(c net.Conn, accepted time.Time) {
 	defer func() {
 		sess.Close()
 		<-writerDone
+		if a := sess.Account(); a != nil {
+			s.Hub.unregisterAccount(a.ID, sess)
+		}
 		if r := sess.Role(); r != nil {
 			s.Hub.Unregister(r.RID, sess)
 		}
@@ -264,10 +280,8 @@ func (s *Server) handleConn(c net.Conn, accepted time.Time) {
 		}
 	}
 	for {
-		deadline := loginDeadline
-		if sess.Account() != nil {
-			deadline = time.Now().Add(s.Idle)
-		} else if !time.Now().Before(loginDeadline) {
+		deadline := sess.readDeadline(loginDeadline, s.Idle)
+		if !time.Now().Before(deadline) {
 			return
 		}
 		c.SetReadDeadline(deadline)

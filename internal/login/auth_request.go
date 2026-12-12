@@ -28,7 +28,15 @@ func accountForm(w http.ResponseWriter, r *http.Request) (query, form url.Values
 		form, formErr = url.ParseQuery(string(body))
 	}
 	if !slices.Contains(query["client"], "h5") && !slices.Contains(form["client"], "h5") {
-		return query, nil, false, true
+		if (!query.Has("username") || form.Has("username") || form.Has("password")) && (formErr != nil || readErr != nil || len(body) > accountFormLimit) {
+			http.Error(w, "invalid account form", 400)
+			return nil, nil, false, false
+		}
+		if len(r.URL.RawQuery) > accountFormLimit {
+			http.Error(w, "account form too large", 413)
+			return nil, nil, false, false
+		}
+		return query, form, false, true
 	}
 	if len(body) > accountFormLimit || len(r.URL.RawQuery) > accountFormLimit {
 		http.Error(w, "account form too large", http.StatusRequestEntityTooLarge)
@@ -46,13 +54,25 @@ func validH5Selector(values []string) bool {
 	return len(values) == 0 || (len(values) == 1 && values[0] == "h5")
 }
 
-func accountCredentials(w http.ResponseWriter, r *http.Request) (plat, user, pass string, ok bool) {
+func (s *Server) accountCredentials(w http.ResponseWriter, r *http.Request) (plat, user, pass string, ok bool) {
 	query, form, h5, ok := accountForm(w, r)
 	if !ok {
 		return "", "", "", false
 	}
 	if !h5 {
-		return platform, query.Get("username"), query.Get("password"), true
+		if !form.Has("username") && !form.Has("password") && s.Cfg.LoginHTTP.LegacyQueryCredentials && (r.Method == http.MethodPost || r.Method == http.MethodGet) {
+			return platform, query.Get("username"), query.Get("password"), true
+		}
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			http.Error(w, "credentials require POST", 405)
+			return "", "", "", false
+		}
+		if len(form["username"]) != 1 || len(form["password"]) != 1 || query.Has("username") || query.Has("password") || !utf8.ValidString(form.Get("username")) {
+			http.Error(w, "invalid account form", 400)
+			return "", "", "", false
+		}
+		return platform, form.Get("username"), form.Get("password"), true
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)

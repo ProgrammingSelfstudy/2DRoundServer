@@ -49,8 +49,9 @@ func newRigWith(t *testing.T, idle time.Duration, configure func(*Server)) *rig 
 	})
 	// 1164 is only used to ask the gateway to close the connection.
 	r.srv.Router.Handle(1164, func(s *Session, _ proto.Message) error { return ErrClose })
-	// 1165 stands for a successful login: the session gets an account
+	// 1165 authenticates an account. 10193 finishes selecting a role.
 	r.srv.Router.Handle(1165, func(s *Session, _ proto.Message) error { s.SetAccount(&store.Account{ID: 1}); return nil })
+	r.srv.Router.Handle(10193, func(c *Session, _ proto.Message) error { c.SetRole(&store.Role{RID: 1}); return nil })
 	if configure != nil {
 		configure(r.srv)
 	}
@@ -199,7 +200,7 @@ func TestIdleTimeoutCloses(t *testing.T) {
 func TestHeartbeatKeepsConnectionAlive(t *testing.T) {
 	r := newRig(t, 300*time.Millisecond)
 	c := r.dial()
-	write(t, c, r.frame(1165, nil))
+	write(t, c, r.frame(1165, nil), r.frame(10193, proto.Message{"rid": 1, "srv_id": "test"}))
 	br := bufio.NewReader(c)
 	for i := 0; i < 4; i++ {
 		write(t, c, r.frame(1169, nil))
@@ -465,13 +466,18 @@ func TestSafeRecoversAndReports(t *testing.T) {
 	}
 }
 
-func TestPendingLoginSlotReleasedAtAuthentication(t *testing.T) {
-	r := newRigWith(t, 5*time.Second, func(s *Server) { s.MaxPendingLogins = 1 })
+func TestPendingLoginSlotReleasedAtRoleSelection(t *testing.T) {
+	r := newRigWith(t, 5*time.Second, func(s *Server) {
+		s.MaxPendingLogins = 1
+	})
 	a := r.dial()
 	write(t, a, r.frame(1169, nil))
 	r.expectPong(a)
 	r.expectClosed(r.dial())
 	write(t, a, r.frame(1165, nil), r.frame(1169, nil))
+	r.expectPong(a)
+	r.expectClosed(r.dial())
+	write(t, a, r.frame(10193, proto.Message{"rid": 1, "srv_id": "test"}), r.frame(1169, nil))
 	r.expectPong(a)
 	b := r.dial()
 	write(t, b, r.frame(1169, nil))
@@ -516,4 +522,33 @@ func TestQueueDropsOnlySlowRecipient(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.expectPong(peer)
+}
+
+func TestInstanceConnectionLimitIncludesSelectedRoles(t *testing.T) {
+	r := newRigWith(t, 5*time.Second, func(s *Server) {
+		s.MaxConnections = 1
+	})
+	a := r.dial()
+	write(t, a, r.frame(1165, nil), r.frame(10193, proto.Message{"rid": 1, "srv_id": "test"}), r.frame(1169, nil))
+	r.expectPong(a)
+	r.expectClosed(r.dial())
+	a.Close()
+	r.waitGone()
+	// OnDisconnect runs before the reservation is returned.
+	deadline := time.Now().Add(time.Second)
+	for {
+		r.srv.mu.Lock()
+		released := r.srv.reserved == 0
+		r.srv.mu.Unlock()
+		if released {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("instance capacity not released")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	b := r.dial()
+	write(t, b, r.frame(1169, nil))
+	r.expectPong(b)
 }

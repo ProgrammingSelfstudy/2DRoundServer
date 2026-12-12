@@ -248,23 +248,25 @@ func (l *Library) Describe(s Skill) Description {
 	if len(mods) > 0 {
 		parts = append(parts, "自身"+strings.Join(mods, "，")+"。")
 	}
+	groups := make(map[string]Group, len(s.Targets))
+	for _, g := range s.Targets {
+		groups[g.ID] = g
+	}
 	last := ""
 	for _, e := range s.Effects {
-		for _, g := range s.Targets {
-			if g.ID != e.Group {
-				continue
-			}
-			who := l.groupText(g)
-			if last == g.ID {
-				who = "其"
-				if g.Take == All || g.Take > 1 {
-					who = "它们"
-				}
-			}
-			last = g.ID
-			acts = append(acts, l.effectText(e, g, who))
-			break
+		g, ok := groups[e.Group]
+		if !ok {
+			continue
 		}
+		who := l.groupText(g)
+		if last == g.ID {
+			who = "其"
+			if g.Take == All || g.Take > 1 {
+				who = "它们"
+			}
+		}
+		last = g.ID
+		acts = append(acts, l.effectText(e, g, who))
 	}
 	if len(acts) > 0 {
 		sentence := strings.Join(acts, "；") + "。"

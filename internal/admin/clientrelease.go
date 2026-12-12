@@ -1,11 +1,12 @@
 package admin
 
 import (
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"2droundserver/internal/store"
 )
@@ -50,6 +51,10 @@ func (s *Server) setClientSetting(w http.ResponseWriter, r *http.Request, p *pri
 		fail(w, http.StatusUnprocessableEntity, "platform or key is not known, or the value is longer than 500 characters")
 		return
 	}
+	if q.Key == "min_version" && q.Value != "" && !store.ValidClientVersion(q.Value) {
+		fail(w, http.StatusUnprocessableEntity, "min_version must contain dotted numeric components")
+		return
+	}
 	if q.Key == "ws_url" && q.Value != "" && !reWSURL.MatchString(q.Value) {
 		fail(w, http.StatusUnprocessableEntity, "ws_url must be a ws:// or wss:// address")
 		return
@@ -62,6 +67,19 @@ func (s *Server) setClientSetting(w http.ResponseWriter, r *http.Request, p *pri
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+func validManifestURL(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.User == nil && u.Fragment == ""
+}
+
+func validManifestHash(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
 // createClientRelease registers a draft release for a manifest the pipeline uploaded; it is not served until published.
 func (s *Server) createClientRelease(w http.ResponseWriter, r *http.Request, p *principal) {
 	var q store.ClientRelease
@@ -69,10 +87,21 @@ func (s *Server) createClientRelease(w http.ResponseWriter, r *http.Request, p *
 		return
 	}
 	if !clientPlatforms[q.Platform] || q.Platform == "*" || !reVersion.MatchString(q.Version) ||
-		!(strings.HasPrefix(q.ManifestURL, "https://") || strings.HasPrefix(q.ManifestURL, "http://")) || len([]rune(q.Note)) > 200 {
+		!validManifestURL(q.ManifestURL) || len([]rune(q.Note)) > 200 {
 		fail(w, http.StatusUnprocessableEntity, "platform, version or manifest_url is invalid")
 		return
 	}
+	if (q.Platform == "h5" || q.ManifestHash != "") && !validManifestHash(q.ManifestHash) {
+		fail(w, 422, "manifest_hash must be a SHA-256 digest")
+		return
+	}
+	if q.BootManifestURL != "" || q.BootManifestHash != "" {
+		if !validManifestURL(q.BootManifestURL) || !validManifestHash(q.BootManifestHash) || q.ManifestHash == "" {
+			fail(w, 422, "a boot manifest requires its URL and SHA-256 digests for both manifests")
+			return
+		}
+	}
+
 	rel, err := s.Store.CreateClientRelease(q, s.Now().Unix())
 	if errors.Is(err, store.ErrConflict) {
 		fail(w, http.StatusConflict, "that platform already has this version")

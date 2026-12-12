@@ -30,39 +30,47 @@ type BackupFile struct {
 func (s *Store) Backup(dir string) (string, error) {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
+	return s.backup(dir)
+}
+
+// backup is called with backupMu held through publication and optional retention.
+func (s *Store) backup(dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	stamp := s.now().Format("20060102-150405")
-	path := filepath.Join(dir, backupPrefix+stamp+backupSuffix)
-	for i := 2; ; i++ { // two backups in the same second get distinct names
-		if _, err := os.Stat(path); err != nil {
-			if os.IsNotExist(err) {
-				break
-			}
-			return "", err
-		}
-		path = filepath.Join(dir, fmt.Sprintf("%s%s-%d%s", backupPrefix, stamp, i, backupSuffix))
+	// Build and verify out of sight of both listing and retention. Publishing by
+	// hard link claims the final name atomically, even across service processes.
+	work, err := os.MkdirTemp(dir, ".backup-")
+	if err != nil {
+		return "", err
 	}
-	tmp := path + ".tmp"
-	_ = os.Remove(tmp)
+	defer os.RemoveAll(work)
+	tmp := filepath.Join(work, "snapshot.db")
 	if _, err := s.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
-		_ = os.Remove(tmp)
 		return "", err
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
 		return "", err
 	}
 	if err := verifyDatabase(tmp); err != nil {
-		_ = os.Remove(tmp)
 		return "", fmt.Errorf("backup failed its check: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return "", err
+	stamp := s.now().Format("20060102-150405")
+	for n := 1; ; n++ {
+		name := backupPrefix + stamp
+		if n > 1 {
+			name += "-" + strconv.Itoa(n)
+		}
+		path := filepath.Join(dir, name+backupSuffix)
+		err := os.Link(tmp, path)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return path, nil
 	}
-	return path, nil
 }
 
 // verifyDatabase opens a database file read-only and runs SQLite's integrity check.
@@ -143,7 +151,9 @@ func PruneBackups(dir string, keep int) (int, error) {
 	}
 	n := 0
 	for _, b := range all[keep:] {
-		if err := os.Remove(filepath.Join(dir, b.Name)); err != nil {
+		if err := os.Remove(filepath.Join(dir, b.Name)); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
 			return n, err
 		}
 		n++
@@ -153,7 +163,9 @@ func PruneBackups(dir string, keep int) (int, error) {
 
 // BackupNow makes a backup and then prunes the old ones.
 func (s *Store) BackupNow(dir string, keep int) (path string, pruned int, err error) {
-	if path, err = s.Backup(dir); err != nil {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	if path, err = s.backup(dir); err != nil {
 		return "", 0, err
 	}
 	pruned, err = PruneBackups(dir, keep)

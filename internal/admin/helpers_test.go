@@ -64,6 +64,9 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/push/charge":
 		g.charges = append(g.charges, r.URL.Query().Get("rid"))
 		json.NewEncoder(w).Encode(map[string]bool{"refreshed": true})
+	case "/kick/account":
+		g.kicks = append(g.kicks, "account:"+r.URL.Query().Get("id"))
+		json.NewEncoder(w).Encode(map[string]int{"kicked": 1})
 	case "/kick":
 		g.kicks = append(g.kicks, r.URL.Query().Get("rid"))
 		json.NewEncoder(w).Encode(map[string]bool{"kicked": g.kickedAnyone})

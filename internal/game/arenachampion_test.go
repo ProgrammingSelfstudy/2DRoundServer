@@ -328,7 +328,8 @@ func TestCrossChampion(t *testing.T) {
 	sunday := champAt(25, 12, 0, 0)
 	e.setNow(sunday.Add(10 * time.Second))
 	c, role := e.champRole("cc1", "跨服客")
-	board := &caBoard{Roles: map[int64]*caRole{role.RID: {RID: role.RID, SrvID: role.SrvID, Name: role.Name, Lev: 120, Score: 1500, Fought: true, Season: 1}}}
+	season, _, _ := caSeason(sunday)
+	board := &caBoard{Roles: map[int64]*caRole{role.RID: {RID: role.RID, SrvID: role.SrvID, Name: role.Name, Lev: 120, Score: 1500, Fought: true, Season: season}}}
 	if err := e.st.SaveGlobal(role.SrvID, caModule, board); err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"strconv"
 	"strings"
 )
 
@@ -13,23 +14,25 @@ const (
 
 // ClientRelease is one bundle of client resources, described by the manifest the pipeline produced.
 type ClientRelease struct {
-	ID           int64  `json:"id"`
-	Platform     string `json:"platform"`
-	Version      string `json:"version"`
-	ManifestURL  string `json:"manifest_url"`
-	ManifestHash string `json:"manifest_hash"`
-	Status       int    `json:"status"`
-	Whitelist    string `json:"whitelist"`
-	Note         string `json:"note"`
-	CreatedAt    int64  `json:"created_at"`
-	PublishedAt  int64  `json:"published_at"`
+	ID               int64  `json:"id"`
+	Platform         string `json:"platform"`
+	Version          string `json:"version"`
+	ManifestURL      string `json:"manifest_url"`
+	ManifestHash     string `json:"manifest_hash"`
+	BootManifestURL  string `json:"boot_manifest_url,omitempty"`
+	BootManifestHash string `json:"boot_manifest_hash,omitempty"`
+	Status           int    `json:"status"`
+	Whitelist        string `json:"whitelist"`
+	Note             string `json:"note"`
+	CreatedAt        int64  `json:"created_at"`
+	PublishedAt      int64  `json:"published_at"`
 }
 
-const releaseCols = `id,platform,version,manifest_url,manifest_hash,status,whitelist,note,created_at,published_at`
+const releaseCols = `id,platform,version,manifest_url,manifest_hash,boot_manifest_url,boot_manifest_hash,status,whitelist,note,created_at,published_at`
 
 func scanRelease(sc interface{ Scan(...any) error }) (*ClientRelease, error) {
 	var r ClientRelease
-	err := sc.Scan(&r.ID, &r.Platform, &r.Version, &r.ManifestURL, &r.ManifestHash, &r.Status, &r.Whitelist, &r.Note, &r.CreatedAt, &r.PublishedAt)
+	err := sc.Scan(&r.ID, &r.Platform, &r.Version, &r.ManifestURL, &r.ManifestHash, &r.BootManifestURL, &r.BootManifestHash, &r.Status, &r.Whitelist, &r.Note, &r.CreatedAt, &r.PublishedAt)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -38,8 +41,8 @@ func scanRelease(sc interface{ Scan(...any) error }) (*ClientRelease, error) {
 
 // CreateClientRelease stores a draft; a platform cannot have the same version twice.
 func (s *Store) CreateClientRelease(r ClientRelease, now int64) (*ClientRelease, error) {
-	res, err := s.db.Exec(`INSERT INTO client_release(platform,version,manifest_url,manifest_hash,whitelist,note,created_at) VALUES(?,?,?,?,?,?,?)`,
-		r.Platform, r.Version, r.ManifestURL, r.ManifestHash, r.Whitelist, r.Note, now)
+	res, err := s.db.Exec(`INSERT INTO client_release(platform,version,manifest_url,manifest_hash,boot_manifest_url,boot_manifest_hash,whitelist,note,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+		r.Platform, r.Version, r.ManifestURL, r.ManifestHash, r.BootManifestURL, r.BootManifestHash, r.Whitelist, r.Note, now)
 	if err != nil {
 		if isUnique(err) {
 			return nil, ErrConflict
@@ -166,4 +169,47 @@ func whitelisted(list, account string) bool {
 
 func splitComma(s string) []string {
 	return strings.FieldsFunc(s, func(c rune) bool { return c == ',' || c == ' ' })
+}
+
+func versionParts(s string) ([]uint64, bool) {
+	parts := strings.Split(s, ".")
+	out := make([]uint64, len(parts))
+	for i, part := range parts {
+		n, err := strconv.ParseUint(part, 10, 32)
+		if err != nil {
+			return nil, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+func ValidClientVersion(s string) bool {
+	_, ok := versionParts(s)
+	return ok
+}
+
+// ClientVersionLess compares numeric components and treats a missing or malformed client version as older.
+func ClientVersionLess(version, minimum string) bool {
+	floor, ok := versionParts(minimum)
+	if !ok {
+		return false
+	}
+	current, ok := versionParts(version)
+	if !ok {
+		return true
+	}
+	for i := 0; i < max(len(current), len(floor)); i++ {
+		var a, b uint64
+		if i < len(current) {
+			a = current[i]
+		}
+		if i < len(floor) {
+			b = floor[i]
+		}
+		if a != b {
+			return a < b
+		}
+	}
+	return false
 }

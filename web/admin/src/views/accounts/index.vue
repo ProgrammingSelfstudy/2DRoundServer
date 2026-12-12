@@ -6,7 +6,7 @@
     paged
     :page="page"
     :total="total"
-    hint="这是玩家登录账号；后台人员请到管理员页管理。封禁使账号登录凭证失效，服务端同时尝试踢出名下角色。当前接口不返回踢线结果。"
+    hint="这是玩家登录账号；后台人员请到管理员页管理。封禁会撤销登录凭证，并断开该账号的所有游戏连接。"
     @refresh="loadRows"
     @page="changePage"
     ><template #filters
@@ -41,7 +41,7 @@
       :close-on-click-modal="!busy"
       :close-on-press-escape="!busy"
       :show-close="!busy"
-      ><p>封禁 {{ selected?.account }}，名下角色会尝试踢线。</p>
+      ><p>封禁 {{ selected?.account }}，该账号的所有连接都将断开。</p>
       <el-form :disabled="busy" @submit.prevent="ban"
         ><el-form-item label="原因"
           ><el-input
@@ -116,7 +116,7 @@ async function ban() {
   const r = await execute(() => api(`/accounts/${selected.value!.id}/ban`, { method: "POST", body: banReason(reason.value) }));
   if (r) {
     dialog.value = false;
-    ElMessage.success("账号已封禁；踢线结果请另行核对");
+    ElMessage.success("账号已封禁");
     void loadRows();
   }
 }

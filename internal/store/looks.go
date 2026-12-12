@@ -153,3 +153,22 @@ func (s *Store) ActivateLook(rid int64, kind string, id, now, endTime int64, ass
 	}
 	return tx.Commit()
 }
+
+// PartnerStars returns the highest star a role owns for each hero appearance.
+func (s *Store) PartnerStars(rid int64) (map[int64]int, error) {
+	rows, err := s.db.Query(`SELECT bid,MAX(star) FROM partners WHERE rid=? GROUP BY bid`, rid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	stars := map[int64]int{}
+	for rows.Next() {
+		var bid int64
+		var star int
+		if err := rows.Scan(&bid, &star); err != nil {
+			return nil, err
+		}
+		stars[bid] = star
+	}
+	return stars, rows.Err()
+}

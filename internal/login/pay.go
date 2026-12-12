@@ -6,7 +6,6 @@ import (
 	"html/template"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -57,7 +56,7 @@ c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d
 c.toBlob(function(b){ok(b||f)},'image/jpeg',0.8)};im.onerror=function(){ok(f)};im.src=URL.createObjectURL(f)})}
 pb.onclick=function(){var f=pf.files[0];if(!f){pm.textContent='请先选择截图';return}
 pb.disabled=true;pm.textContent='上传中…';
-shrink(f).then(function(b){return fetch('/pay/proof/{{.No}}',{method:'POST',body:b})}).then(function(r){
+shrink(f).then(function(b){return fetch('/pay/proof/{{.No}}',{method:'POST',headers:{'X-Order-Access':{{.Access}}},body:b})}).then(function(r){
 if(r.ok){pm.textContent='已上传，等待客服核对';pb.textContent='重新上传'}
 else if(r.status==413){pm.textContent='图片太大，请换一张'}
 else if(r.status==415){pm.textContent='只支持 png、jpg、webp 图片'}
@@ -65,7 +64,7 @@ else if(r.status==409){pm.textContent='订单已处理，无需上传'}
 else{pm.textContent='上传失败，请重试'}}).catch(function(){pm.textContent='上传失败，请重试'}).then(function(){pb.disabled=false})};
 })();
 (function(){var el=document.getElementById('state');
-function tick(){fetch('/pay/status/{{.No}}').then(function(r){return r.json()}).then(function(d){
+function tick(){fetch('/pay/status/{{.No}}',{headers:{'X-Order-Access':{{.Access}}}}).then(function(r){return r.json()}).then(function(d){
 if(d.status==1){el.className='state done';el.textContent='已到账，请回到游戏查看';return}
 if(d.status==2){el.className='state cancel';el.textContent='订单已取消';return}
 setTimeout(tick,4000)}).catch(function(){setTimeout(tick,8000)})}
@@ -82,15 +81,16 @@ type payQR struct {
 var payChannels = []struct{ Key, Name string }{{"qr_wechat", "微信"}, {"qr_alipay", "支付宝"}}
 
 func (s *Server) payOrderPage(w http.ResponseWriter, r *http.Request, no string) {
-	o, err := s.Store.PayOrderByNo(no)
-	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
+	o, access := s.checkoutAccess(w, r, no)
+	if o == nil {
 		return
 	}
-	if err != nil {
-		http.Error(w, "order", http.StatusInternalServerError)
-		return
-	}
+	s.renderPayPage(w, o, access)
+}
+
+func (s *Server) renderPayPage(w http.ResponseWriter, o *store.PayOrder, access string) {
+	w.Header().Set("Content-Security-Policy", checkoutCSP)
+
 	p, _ := game.ChargeProductByID(o.ChargeID)
 	role, _ := s.Store.RoleByID(o.RID)
 	cfg, err := s.Store.PayConfig()
@@ -99,11 +99,11 @@ func (s *Server) payOrderPage(w http.ResponseWriter, r *http.Request, no string)
 		return
 	}
 	data := struct {
-		Name, Yuan, Role, No, Class, Text, Notice string
-		RID                                       int64
-		Waiting, Proof                            bool
-		QRs                                       []payQR
-	}{Name: p.Name, Yuan: strconv.FormatFloat(float64(o.AmountCents)/100, 'f', -1, 64), No: o.OrderNo, RID: o.RID, Notice: cfg["notice"], Proof: o.ProofAt > 0}
+		Name, Yuan, Role, No, Class, Text, Notice, Access string
+		RID                                               int64
+		Waiting, Proof                                    bool
+		QRs                                               []payQR
+	}{Access: access, Name: p.Name, Yuan: strconv.FormatFloat(float64(o.AmountCents)/100, 'f', -1, 64), No: o.OrderNo, RID: o.RID, Notice: cfg["notice"], Proof: o.ProofAt > 0}
 	if role != nil {
 		data.Role = role.Name
 	}
@@ -128,7 +128,7 @@ func (s *Server) payOrderPage(w http.ResponseWriter, r *http.Request, no string)
 }
 
 func (s *Server) payStatus(w http.ResponseWriter, r *http.Request, no string) {
-	o, err := s.Store.PayOrderByNo(no)
+	o, err := s.Store.OrderAccess(no, r.Header.Get("X-Order-Access"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -147,6 +147,11 @@ func (s *Server) payProof(w http.ResponseWriter, r *http.Request, no string) {
 		http.Error(w, "post only", http.StatusMethodNotAllowed)
 		return
 	}
+	access := r.Header.Get("X-Order-Access")
+	if _, err := s.Store.OrderAccess(no, access); err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxProofBytes))
 	if err != nil {
 		http.Error(w, "image too large", http.StatusRequestEntityTooLarge)
@@ -157,7 +162,7 @@ func (s *Server) payProof(w http.ResponseWriter, r *http.Request, no string) {
 		http.Error(w, "png, jpeg or webp only", http.StatusUnsupportedMediaType)
 		return
 	}
-	switch err := s.Store.SetPayProof(no, mime, data); {
+	switch err := s.Store.SetAuthorizedPayProof(no, access, mime, data); {
 	case errors.Is(err, store.ErrNotFound):
 		http.NotFound(w, r)
 	case errors.Is(err, store.ErrConflict):
@@ -235,7 +240,7 @@ func (s *Server) openOrder(w http.ResponseWriter, r *http.Request, rid, cid int6
 		http.Error(w, "order", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/pay/order/"+url.PathEscape(o.OrderNo), http.StatusFound)
+	http.Redirect(w, r, o.CheckoutPath(), http.StatusFound)
 }
 
 // payRoute handles the paths under /pay/.
@@ -246,6 +251,8 @@ func (s *Server) payRoute(w http.ResponseWriter, r *http.Request) bool {
 	switch {
 	case strings.HasPrefix(p, "/pay/proof/"):
 		s.payProof(w, r, strings.TrimPrefix(p, "/pay/proof/"))
+	case p == "/pay/reopen":
+		s.reopenOrder(w, r)
 	case p == "/pay/authorize":
 		s.authorizePayment(w, r)
 	case p == "/pay/start":

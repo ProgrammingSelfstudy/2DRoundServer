@@ -2,6 +2,7 @@ package login
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"2droundserver/internal/store"
@@ -16,7 +17,7 @@ func TestClientConfigServesLiveRelease(t *testing.T) {
 	s.Store.SetClientConfig("wechat", "switch.pay", "off")
 	s.Store.SetClientConfig("h5", "ws_url", "wss://gw.example/ws")
 	s.Store.SetClientConfig("wechat", "min_version", "1.2.10")
-	rel, err := s.Store.CreateClientRelease(store.ClientRelease{Platform: "wechat", Version: "7", ManifestURL: "https://cdn.example/m7.json", Whitelist: "tester1"}, 100)
+	rel, err := s.Store.CreateClientRelease(store.ClientRelease{Platform: "wechat", Version: "7", ManifestURL: "https://cdn.example/m7.json", BootManifestURL: "https://cdn.example/boot7.json", BootManifestHash: strings.Repeat("b", 64), Whitelist: "tester1"}, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +46,10 @@ func TestClientConfigServesLiveRelease(t *testing.T) {
 	if m["force_update"] != false || m["release"].(map[string]any)["version"] != "7" {
 		t.Fatalf("%v", m)
 	}
+	release := m["release"].(map[string]any)
+	if release["boot_manifest_url"] != rel.BootManifestURL || release["boot_manifest_hash"] != rel.BootManifestHash {
+		t.Fatalf("boot manifest not delivered with its digest: %v", release)
+	}
 	s.Store.SetClientReleaseStatus(rel.ID, store.ReleaseRolledBack, 300)
 	if m = read("platform=wechat&account=tester1"); m["release"] != nil {
 		t.Fatalf("a rolled back release must not be served: %v", m["release"])
@@ -56,7 +61,7 @@ func TestVersionLess(t *testing.T) {
 		a, b string
 		want bool
 	}{{"1.2.9", "1.2.10", true}, {"1.2.10", "1.2.9", false}, {"", "1.0", true}, {"2", "2.0.0", false}} {
-		if got := versionLess(c.a, c.b); got != c.want {
+		if got := store.ClientVersionLess(c.a, c.b); got != c.want {
 			t.Errorf("versionLess(%q,%q)=%v", c.a, c.b, got)
 		}
 	}

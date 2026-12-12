@@ -136,7 +136,7 @@ func (f *fightSim) hasteReactions(effects []proto.Message) (out []proto.Message)
 			continue
 		}
 		for _, pos := range gained {
-			if pos != u.pos && (pos <= 9) == u.ours {
+			if cell, ours := sideCell(pos); cell != 0 && pos != u.pos && ours == u.ours {
 				out = append(out, f.grantStatus(u, sid, speedRule(initiative.Refs[sid][0]), []*fightUnit{u})...)
 				break
 			}
@@ -290,25 +290,26 @@ func (f *fightSim) afterSpeedAction(u *fightUnit, sid int64, effects []proto.Mes
 		effects = append(effects, f.statusBatch(caster, skill, speedRule(bid), targets)...)
 	}
 	for _, e := range main {
-		if e.Int("is_hit") == 0 || (e.Int("target") <= 9) == u.ours {
+		if e.Int("is_hit") == 0 {
 			continue
 		}
 		if skillTable[sid].Dmg == 0 && skillTable[sid].Normal != 1 {
 			continue
 		}
-		didHit = true
-		if e.Int("is_dead") != 0 {
-			killed = true
-			continue
-		}
+		pos := e.Int("target")
 		var t *fightUnit
 		for i := range f.units {
-			if f.units[i].pos == e.Int("target") {
+			if f.units[i].pos == pos {
 				t = &f.units[i]
 				break
 			}
 		}
-		if t == nil {
+		if t == nil || t.ours == u.ours {
+			continue
+		}
+		didHit = true
+		if e.Int("is_dead") != 0 {
+			killed = true
 			continue
 		}
 		if be := familySkill(t, 50940); be != 0 {

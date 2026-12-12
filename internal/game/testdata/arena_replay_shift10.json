@@ -1,0 +1,94 @@
+{
+  "Meta": {
+    "won": false,
+    "a": {
+      "rid": 1,
+      "srv": "symlf_1",
+      "name": "A",
+      "lev": 0,
+      "face": 0,
+      "power": 0,
+      "form": 1,
+      "camp": 1,
+      "heroes": [
+        {
+          "ID": 1,
+          "Pos": 9,
+          "BID": 10401,
+          "Lev": 1,
+          "Star": 4,
+          "HP": 411,
+          "HPMax": 411,
+          "Break": 0,
+          "Power": 812,
+          "Attack": 49,
+          "Speed": 73,
+          "DPS": 68,
+          "Taken": 2,
+          "Healing": 0,
+          "FinalHP": 409
+        }
+      ],
+      "rank": 0
+    },
+    "b": {
+      "rid": 2,
+      "srv": "symlf_1",
+      "name": "B",
+      "lev": 0,
+      "face": 0,
+      "power": 0,
+      "form": 3,
+      "camp": 1,
+      "heroes": [
+        {
+          "ID": 1,
+          "Pos": 11,
+          "BID": 10401,
+          "Lev": 1,
+          "Star": 4,
+          "HP": 411,
+          "HPMax": 411,
+          "Break": 0,
+          "Power": 812,
+          "Attack": 49,
+          "Speed": 73,
+          "DPS": 0,
+          "Taken": 68,
+          "Healing": 0,
+          "FinalHP": 343
+        },
+        {
+          "ID": 2,
+          "Pos": 19,
+          "BID": 70501,
+          "Lev": 1,
+          "Star": 5,
+          "HP": 1400,
+          "HPMax": 1400,
+          "Break": 0,
+          "Power": 2179,
+          "Attack": 250,
+          "Speed": 150,
+          "DPS": 2,
+          "Taken": 0,
+          "Healing": 0,
+          "FinalHP": 1400
+        }
+      ],
+      "rank": 0
+    }
+  },
+  "Data": {
+    "combat": 2,
+    "won": false,
+    "intro": "AAIAAgEBAQIDAQAEACkBAAAAAAAAAAUAAAABAAAAAQAG57K+54G1AAAAAAAAAAEAAAAAAACIKAAAAAAAAIgoAAAAAAAAAAAAAQEAAAAAAAkBAAAAAQAHc3ltbGZfMQACAAAAAQAAKKEABuS/rue9lwQBAAQAAAABAAAAAAAAAZsAAAAAAAABmwAAAAAAAgADDUEAAAMNpQAAAwUAAAAACgAAAAALAAAAAAAAAAsCAAAAAgAHc3ltbGZfMQACAAAAAQAAKKEABuS/rue9lwQBAAQAAAABAAAAAAAAAZsAAAAAAAABmwAAAAAAAgADDUEAAAMNpQAAAwUAAAAACgAAAAALAAAAAAAAABMCAAAAAgAHc3ltbGZfMQACAAAAAgABE2UAEee0oumahijlkozkuYvlm70pBQcAAwAAAAEAAAAAAAAFeAAAAAAAAAV4AAAAAAACAAhBSQAACEGtAAADBQAAAAAKAAAAAAsAAAAAAAAAAQABAQAAAAFCAQABQQAAAgEAAAAAAgAACWAAAgEAAwIAAwAA",
+    "rounds": [
+      {
+        "s": "AAAAAAAAAAAAAwAJAAsAEwAAAAAAAAAAAAAAAQACAAIBAQIBAAEAKQAA",
+        "p": "AAICABMACQAIQa0AAAAAAAEAAQATAAkAUpC5AQD////+AAAAAAAAAZkAAAAAAAAAAAAACEGtAAAAAAAAAAAAAAAAAAMACQALAAMNpQAAAAAAAQABAAkACwAeiGkBAP///7wAAAAAAAABVwAAAAEACwAAbikAAgMBAAAAAAAAAAAAAQAAAAAAAAMNpQAAAAAAAAAAAAAAAAAAAAAAAAEAAgAAAAEAKQAA"
+      }
+    ],
+    "report": "AgAAAAAAAAAAAAAAAAAAAUIAAgIAAgAAAAIAB3N5bWxmXzEAAAABAAAooQAAAAQAAAABAAAAAQAAAAAAAAAAAAAAAABEAAAAAgAHc3ltbGZfMQAAAAIAARNlAAAABQAAAAEAAAAHAAAAAgAAAAAAAAAAAAABAAEAAAABAAdzeW1sZl8xAAAAAQAAKKEAAAAEAAAAAQAAAAEAAABEAAAAAAAAAAAAAgAAAAAAAAA="
+  }
+}

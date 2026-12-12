@@ -169,7 +169,7 @@ func encodeFightReplay(combat int64, a, b replaySide, intro proto.Message, round
 		}
 	}
 	for _, o := range intro.Arr("objects") {
-		if o.Int("pos") == spiritPos {
+		if summonOrSpiritPos(o.Int("pos")) {
 			continue
 		}
 		h := replayHero{ID: o.Int("object_id"), Pos: o.Int("pos"), BID: o.Int("object_bid"), Lev: o.Int("lev"), Star: o.Int("star"), HP: o.Int("hp"), HPMax: o.Int("hp_max")}
@@ -210,7 +210,8 @@ func recordReplay(st *store.Store, combat int64, a, b replaySide, intro proto.Me
 	return id
 }
 
-// fightOfReplay turns a kept script back into what the fight service plays.
+// fightOfReplay keeps the recorded wire positions, including 11–19 in old hero
+// fights. The round references address the objects in that same recording.
 func fightOfReplay(raw string) (intro proto.Message, rounds []fightRound, d replayData, err error) {
 	if err = json.Unmarshal([]byte(raw), &d); err != nil {
 		return
@@ -281,7 +282,7 @@ func (v *vedioSvc) state(s *gateway.Session, rid int64) (*vedioState, error) {
 func (sd replaySide) listed(prefix string, m proto.Message) {
 	plist := []proto.Message{}
 	for _, h := range sd.Heroes {
-		if h.Pos == spiritPos {
+		if summonOrSpiritPos(h.Pos) {
 			continue
 		}
 		plist = append(plist, proto.Message{"id": h.ID, "pos": h.Pos, "bid": h.BID, "lev": h.Lev, "star": h.Star, "break_lev": h.Break, "power": h.Power,
@@ -513,7 +514,7 @@ func (v *vedioSvc) hero(s *gateway.Session, req proto.Message) error {
 		heroes = append(heroes, meta.B.Heroes...)
 	}
 	for _, h := range heroes {
-		if h.ID != req.Int("partner_id") || h.Pos == spiritPos {
+		if h.ID != req.Int("partner_id") || summonOrSpiritPos(h.Pos) {
 			continue
 		}
 		nowHP := h.HP

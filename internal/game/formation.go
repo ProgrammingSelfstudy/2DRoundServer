@@ -16,6 +16,8 @@ const (
 	formTypes     = 6  // data_form_data has six formations
 )
 
+const battleSideCells = 9
+
 // formCells is data_form_data of the client: for each formation type, the battle
 // cell (1-9, our side) that each formation position 1-6 stands on. The capture of
 // the original server agrees: type 1 puts positions 1 and 6 on cells 9 and 2.
@@ -35,6 +37,36 @@ func battleCell(formationType, pos int64) int64 {
 		cells = formCells[1]
 	}
 	return cells[min(max(pos, 1), formMaxPos)-1]
+}
+
+// battlePosition places a one-based formation cell on the battlefield.
+func battlePosition(cell int64, ours bool) int64 {
+	if cell < 1 || cell > battleSideCells {
+		return 0
+	}
+	if ours {
+		return cell
+	}
+	return cell + battleSideCells
+}
+
+// sideCell returns the one-based cell and its side in a live fight.
+// Positions outside the two grids (including summons and spirits) have cell zero.
+func sideCell(pos int64) (cell int64, ours bool) {
+	switch {
+	case pos >= 1 && pos <= battleSideCells:
+		return pos, true
+	case pos > battleSideCells && pos <= 2*battleSideCells:
+		return pos - battleSideCells, false
+	default:
+		return 0, false
+	}
+}
+
+// Archived hero lists have no object type. These four wire positions identify
+// summons and spirits in both layouts, including recordings with a hero at 19.
+func summonOrSpiritPos(pos int64) bool {
+	return pos == 31 || pos == 32 || pos == spiritPos || pos == 42
 }
 
 // formationOf is the role's formation of a kind. A role that never saved one gets

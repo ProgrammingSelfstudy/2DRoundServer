@@ -52,7 +52,7 @@ func (w dungeonUnit) formationType() int64 {
 // to monsterPos.
 func (w dungeonUnit) posOf(i int) int64 {
 	if m := w.Monsters[i]; m.Slot > 0 {
-		return battleCell(w.formationType(), m.Slot) + 9
+		return battlePosition(battleCell(w.formationType(), m.Slot), false)
 	}
 	return monsterPos[i]
 }

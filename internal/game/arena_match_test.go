@@ -2,6 +2,7 @@ package game
 
 import (
 	"encoding/json"
+	"math/rand"
 	"reflect"
 	"testing"
 	"time"
@@ -45,24 +46,87 @@ func arenaWireRounds(t *testing.T, c *client, result uint16) (proto.Message, []p
 	t.Helper()
 	c.send(20001, proto.Message{})
 	c.waitFor(20001)
-	var plays []proto.Message
+	var rounds []proto.Message
 	for i := 0; i < 120; i++ {
 		cmd, msg := c.recvNext()
 		switch cmd {
 		case 20002:
 			c.send(20019, proto.Message{})
-			plays = append(plays, c.waitFor(20004))
+			rounds = append(rounds, msg, c.waitFor(20004))
 			c.send(20005, proto.Message{})
 		case result:
-			return msg, plays
+			return msg, rounds
 		}
 	}
 	t.Fatal("arena playback did not finish")
 	return nil, nil
 }
 
+func checkArenaRoundPositions(t *testing.T, intro proto.Message, rounds []proto.Message) (defenderDamage, defenderTaken int64) {
+	t.Helper()
+	group := map[int64]int64{}
+	for _, o := range intro.Arr("objects") {
+		if o.Int("object_type") == 2 {
+			pos, side := o.Int("pos"), o.Int("group")
+			if group[pos] != 0 || !(side == 1 && pos >= 1 && pos <= 9 || side == 2 && pos >= 10 && pos <= 18) {
+				t.Fatalf("20027: invalid hero position %d for group %d", pos, side)
+			}
+			group[pos] = side
+		}
+	}
+	sideOf := func(pos int64) int64 {
+		t.Helper()
+		if group[pos] == 0 {
+			t.Fatalf("round refers to %d, 20027 heroes are %v", pos, group)
+		}
+		return group[pos]
+	}
+	attacked := map[int64]bool{}
+	for i, frame := range rounds {
+		if i%2 == 0 { // 20002
+			alive := map[int64]bool{}
+			for _, o := range frame.Arr("all_alive") {
+				pos := o.Int("pos")
+				sideOf(pos)
+				if alive[pos] {
+					t.Fatalf("duplicate 20002 position %d", pos)
+				}
+				alive[pos] = true
+			}
+			if i == 0 && len(alive) != len(group) {
+				t.Fatalf("first 20002 alive %v, 20027 heroes %v", alive, group)
+			}
+		}
+		for _, p := range frame.Arr("skill_plays") {
+			actor, target := sideOf(p.Int("actor")), sideOf(p.Int("target"))
+			if i%2 == 1 && actor != target { // 20004
+				attacked[actor] = true
+			}
+			for _, e := range p.Arr("effect_play") {
+				from, to := sideOf(e.Int("actor")), sideOf(e.Int("target"))
+				if hp := e.Int("hp_changed"); hp < 0 && from != to {
+					if from == 2 {
+						defenderDamage -= hp
+					} else {
+						defenderTaken -= hp
+					}
+				}
+				for _, buff := range e.Arr("buff_list") {
+					sideOf(buff.Int("target"))
+				}
+			}
+		}
+	}
+	if !attacked[1] || !attacked[2] {
+		t.Fatalf("expected 20004 attacks in both directions, got %v", attacked)
+	}
+	return
+}
+
 func TestArenaSavedDefenseAndReplayForBothPlayers(t *testing.T) {
-	e := newEnv(t, time.Minute)
+	e := newGameEnv(t, time.Minute)
+	e.connect = serveTestPipe(t, e.gw, true)
+	fightServiceOf(e.st).Rand = func() *rand.Rand { return rand.New(rand.NewSource(1)) }
 	c, attacker := enterArenaH5(t, e, "arena-atk", nil)
 	d, defender := enterArenaH5(t, e, "arena-def", nil)
 	d.send(20200, proto.Message{})
@@ -121,7 +185,8 @@ func TestArenaSavedDefenseAndReplayForBothPlayers(t *testing.T) {
 			defenseCells = append(defenseCells, o.Int("pos"))
 		}
 	}
-	if intro.Int("combat_type") != combatArena || !reflect.DeepEqual(defenseCells, []int64{10 + battleCell(3, 6)}) {
+	// Formation 3, slot 6 is cell 9, the last regular position on the right.
+	if intro.Int("combat_type") != combatArena || !reflect.DeepEqual(defenseCells, []int64{18}) {
 		t.Fatalf("wrong defenders in fight: %v", defenseCells)
 	}
 	c.send(20203, target)
@@ -133,6 +198,7 @@ func TestArenaSavedDefenseAndReplayForBothPlayers(t *testing.T) {
 	if len(played) == 0 || id <= 0 || len(drops) != 1 {
 		t.Fatalf("settlement: %v", settlement)
 	}
+	defenderDamage, defenderTaken := checkArenaRoundPositions(t, intro, played)
 	assetsAfter, err := e.st.RoleAssets(attacker.RID)
 	if err != nil || assetsAfter[drops[0].Int("bid")]-assetsBefore[drops[0].Int("bid")] != drops[0].Int("num") {
 		t.Fatalf("reward missing from wallet: %v %v, %v", assetsBefore, assetsAfter, err)
@@ -160,6 +226,14 @@ func TestArenaSavedDefenseAndReplayForBothPlayers(t *testing.T) {
 		end, rounds := arenaWireRounds(t, player, 20006)
 		if end.Int("combat_type") != 1000+combatArena || !reflect.DeepEqual(played, rounds) {
 			t.Fatalf("player %d replay changed the fight: %v", i+1, end)
+		}
+		stats := end.Arr("hurt_statistics")
+		if len(stats) != 2 || stats[0].Int("type") != 2 || len(stats[0].Arr("partner_hurts")) != 1 {
+			t.Fatalf("missing defender statistics: %v", stats)
+		}
+		h := stats[0].Arr("partner_hurts")[0]
+		if h.Int("rid") != defender.RID || h.Int("id") != heroes[0].PartnerID || h.Int("dps") != defenderDamage || h.Int("be_hurt") != defenderTaken {
+			t.Fatalf("defender statistics %v, live damage dealt/taken %d/%d", h, defenderDamage, defenderTaken)
 		}
 	}
 	assets, err := e.st.RoleAssets(attacker.RID)
@@ -392,6 +466,15 @@ func TestArenaH5ReadsOldRobotSnapshots(t *testing.T) {
 	if err != nil || !ok || !reflect.DeepEqual(o.Lineup, old.Lineup[1:]) || o.Power != rolePower([]store.Partner{{BID: starterH5, Lev: 3, Star: 5}}) {
 		t.Fatalf("old robot with filtered roster: %+v %v %v", o, ok, err)
 	}
+	slots, form, heroes, err := o.fighters(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	units, objects := sideUnits(o.RID, o.SrvID, slots, form, heroes, false)
+	// The robot snapshot stores formation slot 6. Formation 1 maps it to cell 2.
+	if len(units) != 1 || units[0].pos != 11 || len(objects) != 1 || objects[0].Int("pos") != 11 {
+		t.Fatalf("robot combat positions: %v, %v", units, objects)
+	}
 }
 
 func TestArenaOriginalClientUsesCampaignAndSettlesAfterPlayback(t *testing.T) {
@@ -436,7 +519,8 @@ func TestArenaOriginalClientUsesCampaignAndSettlesAfterPlayback(t *testing.T) {
 			defenseCells = append(defenseCells, o.Int("pos"))
 		}
 	}
-	if !reflect.DeepEqual(defenseCells, []int64{10 + battleCell(1, 1)}) {
+	// The original client uses the campaign lineup here. Formation 1, slot 1 is cell 9.
+	if !reflect.DeepEqual(defenseCells, []int64{18}) {
 		t.Fatalf("original client's combat positions: %v", defenseCells)
 	}
 	c.send(20208, proto.Message{})

@@ -462,11 +462,15 @@ func critRatioOf(u *fightUnit) int64 { return u.critRatio + 10*sumPct(u, "crit_d
 // The training camp breaks speed ties by battlefield column, then by power.
 // Cells 1–3 and 10–12 are the two front columns, facing each other.
 func battleColumn(pos int64) int64 {
-	column := (pos - 1) / 3
-	if pos <= 9 {
+	cell, ours := sideCell(pos)
+	if cell == 0 {
+		return 6 // outside the six battlefield columns
+	}
+	column := (cell - 1) / 3
+	if ours {
 		return 2 - column
 	}
-	return column
+	return 3 + column
 }
 
 func actsBefore(a, b *fightUnit) bool {
@@ -752,11 +756,7 @@ func (f *fightSim) targetsOf(u *fightUnit, r skillRule, foes, friends []*fightUn
 	case r.Side == 1 && r.How == "front_middle":
 		var front []*fightUnit
 		for _, t := range foes {
-			cell := t.pos
-			if cell > 9 {
-				cell -= 10
-			}
-			if cell <= 6 {
+			if cell, _ := sideCell(t.pos); cell >= 1 && cell <= 6 {
 				front = append(front, t)
 			}
 		}
@@ -1102,15 +1102,15 @@ func (f *FightService) fightSetup(role *store.Role, d store.Drama, auto int64, h
 	return rounds, won, start, sim, nil
 }
 
-// sideUnits makes the fighters and their 20027 objects for the heroes in a formation: ours stand on the
-// left (group 1), the others on the right (group 2, ten cells further).
+// sideUnits places each hero and its 20027 object on the same battlefield cell.
 func sideUnits(ownerRID int64, ownerSrv string, slots []store.FormationSlot, formType int64, byID map[int64]store.Partner, ours bool) ([]fightUnit, []proto.Message) {
-	group, shift := 1, int64(0)
+	group := 1
 	if !ours {
-		group, shift = 2, 10
+		group = 2
 	}
 	var units []fightUnit
 	var objects []proto.Message
+	var occupied [battleSideCells + 1]bool
 	for _, sl := range slots {
 		h, ok := byID[sl.PartnerID]
 		if !ok || len(units) == formMaxHeroes {
@@ -1120,8 +1120,13 @@ func sideUnits(ownerRID int64, ownerSrv string, slots []store.FormationSlot, for
 		if !known {
 			continue
 		}
+		cell := battleCell(formType, sl.Pos)
+		if occupied[cell] {
+			continue
+		}
+		occupied[cell] = true
+		pos := battlePosition(cell, ours)
 		m := partnerMessage(h)
-		pos := battleCell(formType, sl.Pos) + shift
 		skills := []proto.Message{}
 		var sids []int64
 		unlocked, hasSlots := initiative.Slots[brachKey(info, int(m.Int("break_lev")))]

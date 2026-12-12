@@ -37,12 +37,18 @@ func planesFightWithGuards(db *store.Store, fights *FightService, role *store.Ro
 	}
 	var ownSlots, hiredSlots []store.FormationSlot
 	hired := map[int64]store.Partner{}
+	at := map[int64]*pfHero{} // owned and hired heroes share one grid
 	var fighters []pfSlot
 	for _, sl := range slots {
 		h := heroOf(sl)
 		if h == nil || h.HP <= 0 || len(fighters) == formMaxHeroes || h5 && sl.Flag == 1 && !h5HeroEligible(h.BID, int(h.Star)) {
 			continue
 		}
+		cell := battleCell(formType, sl.Pos)
+		if at[cell] != nil {
+			return nil, "出战位置重复", nil
+		}
+		at[cell] = h
 		fighters = append(fighters, sl)
 		fs := store.FormationSlot{Pos: sl.Pos, PartnerID: sl.ID}
 		if sl.Flag == 1 {
@@ -66,19 +72,15 @@ func planesFightWithGuards(db *store.Store, fights *FightService, role *store.Ro
 	if h5 && len(team) == 0 {
 		return nil, "没有可以出战的英雄", nil
 	}
-	at := map[int64]*pfSlot{} // battle cell -> who stands there
-	for i := range fighters {
-		at[battleCell(formType, fighters[i].Pos)] = &fighters[i]
-	}
 	for i := range team {
-		if sl := at[team[i].pos]; sl != nil {
-			team[i].hp = max(1, team[i].maxHP*heroOf(*sl).HP/100)
+		if h := at[team[i].pos]; h != nil {
+			team[i].hp = max(1, team[i].maxHP*h.HP/100)
 		}
 	}
 	for _, o := range objects {
 		if o.Int("object_type") == 2 {
-			if sl := at[o.Int("pos")]; sl != nil {
-				o["hp"] = max(1, o.Int("hp_max")*heroOf(*sl).HP/100)
+			if h := at[o.Int("pos")]; h != nil {
+				o["hp"] = max(1, o.Int("hp_max")*h.HP/100)
 			}
 		}
 	}

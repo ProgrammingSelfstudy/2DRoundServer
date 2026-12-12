@@ -253,6 +253,9 @@ func (c *campSvc) fight(s *gateway.Session, req proto.Message) error {
 			formType = max(1, req.Int("formation_type"))
 		}
 		team, objects := sideUnits(role.RID, role.SrvID, slots, formType, byID, true)
+		if len(team) != len(slots) {
+			return refuse("出战位置重复")
+		}
 		foeByID := map[int64]store.Partner{}
 		var foeSlots []store.FormationSlot
 		for i, m := range stage.Enemy {

@@ -41,6 +41,12 @@ func TestTrainingcampLessons(t *testing.T) {
 	if r := c.waitFor(27601); r.Int("flag") != 0 {
 		t.Fatalf("stranger: %v", r)
 	}
+	overlap := campTeam(1, 96011, 96012)
+	overlap.Arr("pos_info")[1]["pos"] = 1
+	c.send(27601, overlap)
+	if r := c.waitFor(27601); r.Int("flag") != 0 || r.Str("msg") != "出战位置重复" {
+		t.Fatalf("overlapping heroes: %v", r)
+	}
 	c.send(27601, campTeam(1, 96011, 96012, 96013))
 	if r := c.waitFor(27601); r.Int("flag") != 1 {
 		t.Fatalf("27601: %v", r)

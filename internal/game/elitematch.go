@@ -101,11 +101,11 @@ type eliteDetail struct {
 	AList, BList                 []arenaHero
 }
 
-// sideHeroes are the heroes the intro of a fight puts on a side (group 1 ours, 2 theirs); the spirit is not one.
+// sideHeroes snapshots the heroes from one side of the fight for the elite report.
 func sideHeroes(intro proto.Message, group int64) []arenaHero {
 	var out []arenaHero
 	for _, o := range intro.Arr("objects") {
-		if o.Int("group") == group && o.Int("object_type") != 5 {
+		if o.Int("group") == group && o.Int("object_type") == 2 {
 			out = append(out, arenaHero{Pos: o.Int("pos"), BID: o.Int("object_bid"), Lev: o.Int("lev"), Star: o.Int("star")})
 		}
 	}

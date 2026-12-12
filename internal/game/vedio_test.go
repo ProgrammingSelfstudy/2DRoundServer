@@ -2,12 +2,122 @@ package game
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"testing"
 
 	"2droundserver/internal/proto"
 	"2droundserver/internal/store"
 )
+
+func TestVedioSummonsAndSpiritsStayOutOfHeroLists(t *testing.T) {
+	objects := []proto.Message{
+		{"group": 1, "pos": 31, "object_type": 4}, {"group": 2, "pos": 32, "object_type": 4},
+		{"group": 1, "pos": 41, "object_type": 5}, {"group": 2, "pos": 42, "object_type": 5},
+		{"group": 1, "pos": 9, "object_type": 2}, {"group": 2, "pos": 18, "object_type": 2},
+	}
+	intro := proto.Message{"objects": objects}
+	rec, err := encodeFightReplay(combatArena, replaySide{}, replaySide{}, intro, []fightRound{{}}, false, 0, replayDetails{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta replayMeta
+	if err := json.Unmarshal([]byte(rec.Meta), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.A.Heroes) != 1 || meta.A.Heroes[0].Pos != 9 || len(meta.B.Heroes) != 1 || meta.B.Heroes[0].Pos != 18 {
+		t.Fatalf("replay roster includes a summon or spirit: %+v", meta)
+	}
+	opening, _, _, err := fightOfReplay(rec.Data)
+	if err != nil || len(opening.Arr("objects")) != len(objects) {
+		t.Fatalf("recorded objects: %v, %v", opening, err)
+	}
+	for i, o := range opening.Arr("objects") {
+		if o.Int("pos") != objects[i].Int("pos") {
+			t.Fatalf("object %d moved to %d", i, o.Int("pos"))
+		}
+	}
+	for group, pos := range map[int64]int64{1: 9, 2: 18} {
+		if heroes := sideHeroes(opening, group); len(heroes) != 1 || heroes[0].Pos != pos {
+			t.Fatalf("elite report group %d: %v", group, heroes)
+		}
+	}
+}
+
+// The fixture was encoded by 1e7861c with defenders in formation 3, slots 1 and 6.
+// Both sides have a hero with ID 1, with different positions and damage.
+func TestVedioLegacyEnemyPositions(t *testing.T) {
+	raw, err := os.ReadFile("testdata/arena_replay_shift10.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct{ Meta, Data json.RawMessage }
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	var script replayData
+	if err := json.Unmarshal(fixture.Data, &script); err != nil {
+		t.Fatal(err)
+	}
+	e := newDungeonEnv(t)
+	c, role := e.enter("legacy-replay", "录像")
+	record := store.Replay{ARID: role.RID, SrvID: role.SrvID, CombatType: combatArena,
+		CombatMap: fightMap, RoundCount: int64(len(script.Rounds)), Meta: string(fixture.Meta), Data: string(fixture.Data)}
+	id, err := e.st.AddReplay(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.send(19901, proto.Message{"type": vedioMine})
+	list := c.waitFor(19901).Arr("replay_list")
+	if len(list) != 1 || len(list[0].Arr("b_plist")) != 2 {
+		t.Fatalf("legacy replay list: %v", list)
+	}
+	for _, want := range []struct{ side, id, pos, damage int64 }{{1, 1, 9, 68}, {2, 1, 11, 0}, {2, 2, 19, 2}} {
+		c.send(19907, proto.Message{"replay_id": id, "type": want.side, "partner_id": want.id})
+		h := c.waitFor(19907)
+		if h.Int("pos") != want.pos || h.Int("dps") != want.damage {
+			t.Fatalf("legacy hero %+v: %v", want, h)
+		}
+		if want.side == 2 {
+			line := list[0].Arr("b_plist")[want.id-1]
+			if line.Int("pos") != want.pos || line.Int("dps") != want.damage {
+				t.Fatalf("legacy defender %+v in list: %v", want, line)
+			}
+		}
+	}
+	checkFrame := func(cmd uint16, msg proto.Message, archived string) {
+		t.Helper()
+		got, err := encodeWire(cmd, msg)
+		if err != nil || got != archived {
+			t.Fatalf("archived %d differs on playback: %v, %v", cmd, msg, err)
+		}
+	}
+	c.send(20036, proto.Message{"replay_id": id, "replay_srv_id": role.SrvID})
+	if r := c.waitFor(20036); r.Int("code") != 1 {
+		t.Fatalf("play legacy recording: %v", r)
+	}
+	checkFrame(20027, c.waitFor(20027), script.Intro)
+	report, rounds := arenaWireRounds(t, c, 20006)
+	if len(rounds) != 2*len(script.Rounds) {
+		t.Fatalf("legacy playback returned %d round packets", len(rounds))
+	}
+	for i, rr := range script.Rounds {
+		checkFrame(20002, rounds[2*i], rr.Start)
+		checkFrame(20004, rounds[2*i+1], rr.Plays)
+	}
+	wantReport, err := decodeWire(20006, script.Report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReport["combat_type"] = int64(1000 + combatArena)
+	if !reflect.DeepEqual(report, wantReport) {
+		t.Fatalf("legacy playback report: %v, want %v", report, wantReport)
+	}
+	saved, err := e.st.ReplayByID(id, role.RID)
+	if err != nil || saved == nil || saved.Meta != record.Meta || saved.Data != record.Data {
+		t.Fatalf("legacy archive changed on playback: %v", err)
+	}
+}
 
 func TestVedioKeepSharePlay(t *testing.T) {
 	e := newDungeonEnv(t)

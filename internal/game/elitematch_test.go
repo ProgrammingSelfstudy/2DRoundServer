@@ -1,6 +1,9 @@
 package game
 
 import (
+	"database/sql"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -149,6 +152,100 @@ func TestElitematchClosedBuyRewardAndForms(t *testing.T) {
 	if r := c.waitFor(24945).Arr("manifesto"); r[1].Int("manifesto_id") != 9 {
 		t.Fatalf("saved manifesto: %v", r)
 	}
+}
+
+func TestElitePurchaseAndClaimAtomic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "elite.db")
+	open := func() *store.Store {
+		t.Helper()
+		st, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		return st
+	}
+	first, second := &eliteSvc{st: open()}, &eliteSvc{st: open()}
+	const srv = "symlf_1"
+	if err := first.st.EnsureServer(store.Server{SrvID: srv, Name: "s1", Platform: "symlf", Status: 1}); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := first.st.FindOrCreateAccount("symlf", "elite-atomic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, err := first.st.CreateRole(acc.ID, srv, "段位", 1, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid, now := role.RID, time.Now()
+	if err := first.st.SaveState(rid, eliteModule, &eliteRole{Lev: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.st.Exchange(rid, nil, nil, map[int64]int64{3: 100}, nil); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER reject_elite_state BEFORE UPDATE ON module_state WHEN NEW.module='elitematch'
+		BEGIN SELECT RAISE(ABORT, 'elite state unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.buyAttempt(rid, now); err == nil || !strings.Contains(err.Error(), "elite state unavailable") {
+		t.Fatalf("purchase save failure: %v", err)
+	}
+	if _, err := first.claimLevelReward(rid, 2, now); err == nil || !strings.Contains(err.Error(), "elite state unavailable") {
+		t.Fatalf("claim save failure: %v", err)
+	}
+	check := func(diamonds, coins, items, bought int64, claimed bool) {
+		t.Helper()
+		assets, err := second.st.RoleAssets(rid)
+		if err != nil || assets[3] != diamonds || assets[1] != coins {
+			t.Fatalf("assets after settlement: %v, %v", assets, err)
+		}
+		bag, err := second.st.RoleItems(rid)
+		if err != nil || bag[37001] != items {
+			t.Fatalf("item ledger after settlement: %v, %v", bag, err)
+		}
+		var saved eliteRole
+		if _, err := second.st.LoadState(rid, eliteModule, &saved); err != nil || saved.Bought != bought || has(saved.Claimed, 2) != claimed {
+			t.Fatalf("persisted eligibility: %+v, %v", saved, err)
+		}
+	}
+	check(100, 0, 0, 0, false)
+	if _, err := db.Exec("DROP TRIGGER reject_elite_state"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.buyAttempt(rid, now); err != nil {
+		t.Fatal(err)
+	}
+	// Separate service instances have independent locks but share one ledger.
+	start, results := make(chan struct{}), make(chan error, 2)
+	for _, svc := range []*eliteSvc{first, second} {
+		go func() {
+			<-start
+			_, err := svc.claimLevelReward(rid, 2, now)
+			results <- err
+		}()
+	}
+	close(start)
+	wins := 0
+	for range 2 {
+		switch err := <-results; err {
+		case nil:
+			wins++
+		case eliteActionDenied("已经领取过了"):
+		default:
+			t.Fatalf("concurrent claim: %v", err)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("granted level reward %d times", wins)
+	}
+	check(50, 100000, 3, 1, true)
 }
 
 func TestElitematchUsesSavedRegularTeam(t *testing.T) {

@@ -16,14 +16,18 @@ sh deploy/build.sh            # x86 服务器；ARM 服务器用 sh deploy/build
 # 装 Caddy：https://caddyserver.com/docs/install （Debian/Ubuntu 有 apt 源）
 useradd --system --home /opt/2dround --shell /usr/sbin/nologin 2dround
 mkdir -p /opt/2dround/{data,h5,cdn}
-tar -xzf 2dround-server-linux-amd64.tar.gz -C /opt/2dround
+tar --no-same-owner -xzf 2dround-server-linux-amd64.tar.gz -C /opt/2dround
 
 cd /opt/2dround
 cp configs/prod.example.yaml configs/prod.yaml
 sed -i "s/play.example.com/你的域名/g" configs/prod.yaml Caddyfile
 sed -i "s/jwt_secret: CHANGE-ME.*/jwt_secret: $(openssl rand -hex 32)/" configs/prod.yaml
-chmod 600 configs/prod.yaml
-chown -R 2dround: /opt/2dround
+chown root:2dround configs/prod.yaml
+chmod 640 configs/prod.yaml
+chown 2dround:2dround data
+chmod 700 data
+# 仅首次初始化空库。密码通过管道传入，数据文件由服务账号创建。
+systemd-ask-password '首个 admin 密码（8 至 72 字节）' | runuser -u 2dround -- sh -c 'umask 077 && exec bin/admin -config configs/prod.yaml -init-admin'
 
 cp 2dround-*.service /etc/systemd/system/
 cp Caddyfile /etc/caddy/Caddyfile
@@ -32,11 +36,7 @@ systemctl enable --now 2dround-loginhttp 2dround-gateway 2dround-admin
 systemctl reload caddy
 ```
 
-管理员的初始密码只在 admin 第一次启动时打印一次：
-
-```sh
-journalctl -u 2dround-admin | grep -i password
-```
+已有管理员的数据库沿用原账号，重复初始化会失败。使用旧版自动生成口令的安装，应在管理后台轮换该口令，并检查旧日志和归档的读取权限。
 
 ## 3. 传 H5 页面和资源（本机）
 
@@ -100,4 +100,8 @@ tar -xzf /tmp/2dround-server-linux-amd64.tar.gz -C /opt/2dround ./bin && systemc
 
 迁移会撤销原生账号及无密码游客的旧登录令牌。升级前请通过可信渠道核验老游客身份并绑定密码，或安排人工恢复。升级后，有密码的原生账号重新登录即可。新建游客应保存首次返回的令牌，在有效期内通过 `Authorization: Bearer <token>` 续期或设置密码。
 
-网页开单可携带玩家登录令牌，或在打开的确认页输入该角色所属账号的密码。游戏内的 10947 指令继续返回付款页链接。快乐币直付客户端先向 `POST /loginapi/pay/authorize` 提交表单 `rid`、`product` 和以元计的 `money`，通过 Authorization 请求头提供玩家令牌。把 JSON 响应的 `ticket` 放在原扣费请求的 `Payment-Ticket` 请求头中。票据有效期为两分钟，每笔成功扣款仅消耗一张。请求中断后先核对余额与订单状态。
+网页开单可携带玩家登录令牌，或在打开的确认页输入该角色所属账号的密码。游戏内的 10947 指令返回 `/pay/order/<单号>#<凭据>`。凭据有效期为 24 小时，只能用于该笔订单。浏览器打开后从地址栏移除凭据，随后用它查看详情、轮询状态和上传待付款订单的截图。
+
+迁移 `083_order_access.sql` 保留已有订单和截图。只有单号的旧链接、已过期的链接都需要重新验证。玩家可以登录原游戏账号，在充值页点「找回已有订单」输入单号，也可以在付款页用本机游戏账号或该账号的密码验证。找回会使原链接的凭据失效。代理需将 `/pay/*` 和 `/loginapi/*` 转发给登录服务，保留 `Authorization`、`X-Order-Access` 请求头。
+
+快乐币直付客户端先向 `POST /loginapi/pay/authorize` 提交表单 `rid`、`product` 和以元计的 `money`，通过 Authorization 请求头提供玩家令牌。把 JSON 响应的 `ticket` 放在原扣费请求的 `Payment-Ticket` 请求头中。票据有效期为两分钟，每笔成功扣款仅消耗一张。请求中断后先核对余额与订单状态。

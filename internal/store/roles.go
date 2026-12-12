@@ -227,37 +227,36 @@ func (s *Store) CreateOnboardingRole(accountID int64, srvID, prefix string, sex,
 }
 
 func (s *Store) createRoleAutoName(accountID int64, srvID, prefix string, sex, career, faceID int, onboarding bool) (*Role, error) {
-	tx, err := s.db.Begin()
+	var rid int64
+	err := s.AdminTransaction(func(tx *Store) error {
+		tmp := fmt.Sprintf("\x00tmp-%d-%d", accountID, s.now().UnixNano())
+		res, err := tx.db.Exec(`INSERT INTO roles(account_id,srv_id,name,sex,career,face_id,created_at) VALUES(?,?,?,?,?,?,?)`,
+			accountID, srvID, tmp, sex, career, faceID, s.unix())
+		if err != nil {
+			return err
+		}
+		rid, _ = res.LastInsertId()
+		name := fmt.Sprintf("%s%d", prefix, rid)
+		for i := 0; ; i++ { // a player may already have taken this exact name
+			cand := name
+			if i > 0 {
+				cand = fmt.Sprintf("%s_%d", name, i)
+			}
+			if _, err = tx.db.Exec(`UPDATE roles SET name=? WHERE rid=?`, cand, rid); err == nil {
+				break
+			}
+			if !isUnique(err) || i > 20 {
+				return err
+			}
+		}
+		if onboarding {
+			if _, err := tx.db.Exec(`INSERT INTO role_onboarding(rid,phase) VALUES(?,?)`, rid, OnboardingBlack); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	tmp := fmt.Sprintf("\x00tmp-%d-%d", accountID, s.now().UnixNano())
-	res, err := tx.Exec(`INSERT INTO roles(account_id,srv_id,name,sex,career,face_id,created_at) VALUES(?,?,?,?,?,?,?)`,
-		accountID, srvID, tmp, sex, career, faceID, s.unix())
-	if err != nil {
-		return nil, err
-	}
-	rid, _ := res.LastInsertId()
-	name := fmt.Sprintf("%s%d", prefix, rid)
-	for i := 0; ; i++ { // a player may already have taken this exact name
-		cand := name
-		if i > 0 {
-			cand = fmt.Sprintf("%s_%d", name, i)
-		}
-		if _, err = tx.Exec(`UPDATE roles SET name=? WHERE rid=?`, cand, rid); err == nil {
-			break
-		}
-		if !isUnique(err) || i > 20 {
-			return nil, err
-		}
-	}
-	if onboarding {
-		if _, err := tx.Exec(`INSERT INTO role_onboarding(rid,phase) VALUES(?,?)`, rid, OnboardingBlack); err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.RoleByID(rid)

@@ -36,6 +36,7 @@ const messages: Record<string, string> = {
   "you cannot lower or disable your own account": "不能降低或停用当前管理员账号",
   "at least one active superadmin must remain": "必须保留至少一名启用的超级管理员",
   "no such admin": "管理员不存在，请刷新列表",
+  "account banned, gateway disconnection not confirmed": "账号已封禁，网关未确认下线。请检查网关后重试下线。",
   "no such account": "游戏账号不存在",
   "reason is at most 200 characters": "封禁原因最多 200 字",
   "no such ticket": "客服工单不存在",

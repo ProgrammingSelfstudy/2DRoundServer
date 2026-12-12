@@ -17,7 +17,9 @@ type MailService struct {
 	Store *store.Store
 	SrvID string
 	Hub   *gateway.Hub
-	Log   *log.Logger
+	// KickAccount disconnects authenticated connections, including clients choosing a role.
+	KickAccount func(int64) <-chan int
+	Log         *log.Logger
 	// Notices, when set, also gets the notice push endpoints on AdminHandler.
 	Notices *NoticeService
 	// Now is the gateway clock used by the control endpoint.

@@ -2,11 +2,13 @@ package game
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"2droundserver/internal/proto"
+	"2droundserver/internal/store"
 )
 
 // AssetLabelID resolves a currency name of the client's asset table (gold, coin, ...).
@@ -34,6 +36,7 @@ func AssetLabelNames() []string {
 //	POST /push/broadcast?msg=TEXT  scroll TEXT across the top of every online player's screen
 //	POST /push/refresh?rid=N[&heroes=1,2][&skins=1]  resend the currencies (10302) and backpack (10500) of an online role, the heroes with those partner ids (11001) and, with skins=1, its skins (11020)
 //	POST /push/charge?rid=N[&paid=D][&mail=ID][&redbag=ID]  resend the diamonds, backpack, VIP (10301) and the top-up page (16700) of an online role after an order was paid
+//	POST /kick/account?id=N  disconnect all sessions authenticated as account N
 //	POST /kick?rid=N       disconnect an online role (used after a ban)
 //	GET  /online           number of roles online
 //	GET  /online?rid=N     whether role N is online
@@ -162,6 +165,39 @@ func (m *MailService) AdminHandler() http.Handler {
 			}
 		}
 		json.NewEncoder(w).Encode(map[string]bool{"refreshed": sess != nil})
+	})
+	mux.HandleFunc("POST /kick/account", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+		if err != nil || id <= 0 {
+			http.Error(w, "account id required", http.StatusBadRequest)
+			return
+		}
+		if m.KickAccount == nil {
+			http.Error(w, "gateway sessions unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		var closed <-chan int
+		// Serialize the revocation snapshot with unban. Network writes finish outside the transaction.
+		err = m.Store.AdminTransaction(func(tx *store.Store) error {
+			acc, err := tx.AccountByID(id)
+			if err != nil {
+				return err
+			}
+			if acc.Status != 0 {
+				return store.ErrConflict
+			}
+			closed = m.KickAccount(id)
+			return nil
+		})
+		if errors.Is(err, store.ErrConflict) {
+			http.Error(w, "account is active", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			http.Error(w, "cannot verify account status", http.StatusServiceUnavailable)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]int{"kicked": <-closed})
 	})
 	mux.HandleFunc("POST /kick", func(w http.ResponseWriter, r *http.Request) {
 		rid, err := strconv.ParseInt(r.URL.Query().Get("rid"), 10, 64)

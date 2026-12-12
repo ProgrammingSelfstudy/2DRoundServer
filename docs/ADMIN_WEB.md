@@ -4,8 +4,7 @@ A single-page UI for the admin API, served by `cmd/admin` at `/` (default
 `http://127.0.0.1:8080/`). It is plain ES modules in `internal/admin/web/`, embedded
 with `go:embed`: no framework, no build step, nothing from outside the server.
 
-Log in with an admin account (the first start prints the bootstrap password once, see
-`docs/ADMIN_API.md`).
+Initialize the first admin locally as described in [Admin API](ADMIN_API.md), then log in.
 
 ## Pages
 

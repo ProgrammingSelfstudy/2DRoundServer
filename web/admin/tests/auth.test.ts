@@ -115,6 +115,10 @@ test("502 keeps the exact gateway message of the module endpoints and words a fa
     gateway("invalid gateway response")("/servers/s1/overview"),
     (error: unknown) => error instanceof ApiError && error.message.includes("网关响应无效")
   );
+  await assert.rejects(
+    gateway("account banned, gateway disconnection not confirmed")("/accounts/1/ban"),
+    (error: unknown) => error instanceof ApiError && error.message.includes("账号已封禁") && error.message.includes("重试下线")
+  );
   // a push (mail, notice, kick) keeps the wording about a push that did not go out, whatever the Go text is
   await assert.rejects(
     gateway("the gateway could not be reached: dial tcp: refused")("/roles/1/kick"),

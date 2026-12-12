@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"crypto/md5"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,7 +107,7 @@ func newGameEnvWithLoginDay(t *testing.T, idle time.Duration, sevenDayLogin bool
 	cs.Register(gw.Router)
 	l := &Login{Store: st, SrvID: "symlf_1", Hub: gw.Hub, Log: lg, MaxRoles: 2, Friends: fs, OnlineGift: og, Chat: cs}
 	l.Register(gw.Router)
-	ms := &MailService{Store: st, SrvID: "symlf_1", Hub: gw.Hub, Log: lg}
+	ms := &MailService{KickAccount: gw.KickAccount, Store: st, SrvID: "symlf_1", Hub: gw.Hub, Log: lg}
 	ms.Register(gw.Router)
 	ns := &NoticeService{Store: st, Hub: gw.Hub, Log: lg}
 	ns.Register(gw.Router)
@@ -417,10 +421,12 @@ func TestRoleListRejections(t *testing.T) {
 	}
 	// banned account: tokens are revoked on ban, and a fresh token must still be refused
 	e.st.SetAccountStatus(a.ID, 0, "test")
-	tok2, _ := e.st.IssueToken(a.ID, 3600)
+	if _, err := e.st.IssueToken(a.ID, 3600); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("banned account received new credentials")
+	}
 	c := e.dial(true)
-	c.send(1164, loginArgs("u1", tok2))
-	if r := c.recv(1164); r.Int("code") != 2 || !strings.Contains(r.Str("msg"), "封禁") {
+	c.send(1164, loginArgs("u1", tok))
+	if r := c.recv(1164); r.Int("code") != codeDrop || !strings.Contains(r.Str("msg"), "登录凭证无效") {
 		t.Fatalf("banned: %v", r)
 	}
 	// maintenance
@@ -433,6 +439,100 @@ func TestRoleListRejections(t *testing.T) {
 	c.send(1164, loginArgs("u1", tok3))
 	if r := c.recv(1164); r.Int("code") != 4 {
 		t.Fatalf("maintenance: %v", r)
+	}
+}
+
+// A persisted ban must deny selection even before the administrator's control
+// request arrives. Live revocation also includes connections with no role yet.
+func TestBanCoversSelectingAndPlayingSessions(t *testing.T) {
+	e := newEnv(t, time.Minute)
+	account, token := e.account("ban-session")
+	role, err := e.st.CreateRole(account.ID, e.login.SrvID, "原角色", 1, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := func(name, token string) *client {
+		c := e.dial(true)
+		c.send(1164, loginArgs(name, token))
+		if r := c.recv(1164); r.Int("code") != codeOK {
+			t.Fatalf("authenticate %s: %v", name, r)
+		}
+		return c
+	}
+	playing := auth(account.Account, token)
+	selector := auth(account.Account, token)
+	another, separateToken := e.account("separate")
+	separate := auth(another.Account, separateToken)
+	selection := proto.Message{"rid": role.RID, "srv_id": role.SrvID}
+	previous, err := e.st.CreateRole(account.ID, role.SrvID, "先前角色", 1, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	playing.send(10192, proto.Message{"rid": previous.RID, "srv_id": previous.SrvID})
+	if r := playing.recv(10192); r.Int("code") != codeOK {
+		t.Fatalf("initial role: %v", r)
+	}
+	playing.send(10192, selection)
+	if r := playing.recv(10192); r.Int("code") != codeOK {
+		t.Fatalf("enter: %v", r)
+	}
+	if e.gw.Hub.Online(previous.RID) != nil {
+		t.Fatal("switching roles retained a stale route to the old role")
+	}
+	if err := e.st.SetAccountStatus(account.ID, 0, "test"); err != nil {
+		t.Fatal(err)
+	}
+	selector.send(10191, proto.Message{"name": "新角色", "sex": 1, "career": 1, "srv_id": role.SrvID})
+	if r := selector.recv(10191); r.Int("code") != codeFail || r.Str("msg") != "登录凭证已失效，请重新登录" {
+		t.Fatalf("banned selector creation: %v", r)
+	}
+	if roles, err := e.st.RolesByAccount(account.ID, role.SrvID); err != nil || len(roles) != 2 {
+		t.Fatalf("roles after rejected create: %v %v", roles, err)
+	}
+	for _, cmd := range []uint16{10192, 10193} {
+		selector.send(cmd, selection)
+		if r := selector.recv(cmd); r.Int("code") != codeDrop {
+			t.Fatalf("banned selector %d: %v", cmd, r)
+		}
+	}
+	control := e.mail.AdminHandler()
+	revoke := func() (int, int) {
+		w := httptest.NewRecorder()
+		control.ServeHTTP(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/kick/account?id=%d", account.ID), nil))
+		var body struct {
+			Kicked int `json:"kicked"`
+		}
+		if w.Code == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w.Code, body.Kicked
+	}
+	if code, n := revoke(); code != http.StatusOK || n != 2 {
+		t.Fatalf("account kick: %d, %d connections", code, n)
+	}
+	for _, c := range []*client{playing, selector} {
+		if r := c.waitFor(10310); r.Int("is_show") != 1 {
+			t.Fatalf("missing kick notice: %v", r)
+		}
+		c.expectClosed()
+	}
+	if code, n := revoke(); code != http.StatusOK || n != 0 {
+		t.Fatalf("kick retry: %d, %d", code, n)
+	}
+	separate.send(1164, loginArgs(another.Account, separateToken))
+	if r := separate.recv(1164); r.Int("code") != codeOK {
+		t.Fatal("unrelated account disconnected")
+	}
+	if err := e.st.SetAccountStatus(account.ID, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := revoke(); code != http.StatusConflict {
+		t.Fatalf("stale kick after unban: %d", code)
+	}
+	if _, err := e.st.AccountByToken(token); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("unban restored revoked token: %v", err)
 	}
 }
 

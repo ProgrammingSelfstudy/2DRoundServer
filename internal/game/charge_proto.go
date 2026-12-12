@@ -162,6 +162,6 @@ func RegisterCharge(r *gateway.Router, st *store.Store, payBase string) {
 		case err != nil:
 			return err
 		}
-		return s.Send(10947, proto.Message{"code": 1, "url": strings.TrimRight(payBase, "/") + "/pay/order/" + o.OrderNo})
+		return s.Send(10947, proto.Message{"code": 1, "url": strings.TrimRight(payBase, "/") + o.CheckoutPath()})
 	})
 }

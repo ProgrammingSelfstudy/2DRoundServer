@@ -2,7 +2,6 @@ package store
 
 import (
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 )
@@ -92,17 +91,19 @@ func (s *Store) ListAccounts(q string, limit, offset int) ([]Account, int, error
 }
 
 func (s *Store) SetAccountStatus(id int64, status int, reason string) error {
-	r, err := s.db.Exec(`UPDATE accounts SET status=?, ban_reason=? WHERE id=?`, status, reason, id)
-	if err != nil {
+	return s.AdminTransaction(func(tx *Store) error {
+		r, err := tx.db.Exec(`UPDATE accounts SET status=?, ban_reason=? WHERE id=?`, status, reason, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := r.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		if status == 0 { // a banned account loses its outstanding tokens
+			_, err = tx.db.Exec(`DELETE FROM login_tokens WHERE account_id=?`, id)
+		}
 		return err
-	}
-	if n, _ := r.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	if status == 0 { // a banned account loses its outstanding tokens
-		_, err = s.db.Exec(`DELETE FROM login_tokens WHERE account_id=?`, id)
-	}
-	return err
+	})
 }
 
 func (s *Store) TouchAccountLogin(id int64) error {
@@ -129,37 +130,26 @@ func (s *Store) issueToken(accountID int64, ttlSeconds int64, passwordless bool)
 	tok := hex.EncodeToString(b[:])
 	now := s.unix()
 
+	q := `INSERT INTO login_tokens(token,account_id,expires_at) SELECT ?,id,? FROM accounts WHERE id=? AND status=1`
 	if passwordless {
-		r, err := s.db.Exec(`INSERT INTO login_tokens(token,account_id,expires_at)
-			SELECT ?,id,? FROM accounts WHERE id=? AND status=1 AND password_hash=''`, tok, now+ttlSeconds, accountID)
-		if err != nil {
-			return "", err
-		}
-		n, err := r.RowsAffected()
-		if err != nil {
-			return "", err
-		}
-		if n == 0 {
-			return "", ErrNotFound
-		}
-		return tok, nil
+		q += " AND password_hash=''"
 	}
-	_, err := s.db.Exec(`INSERT INTO login_tokens(token,account_id,expires_at) VALUES(?,?,?)`, tok, accountID, now+ttlSeconds)
-	return tok, err
+	r, err := s.db.Exec(q, tok, now+ttlSeconds, accountID)
+	if err != nil {
+		return "", err
+	}
+	if n, err := r.RowsAffected(); err != nil {
+		return "", err
+	} else if n != 1 {
+		return "", ErrNotFound
+	}
+	return tok, nil
 }
 
 // AccountByToken returns the account for a valid, unexpired token.
 func (s *Store) AccountByToken(token string) (*Account, error) {
-	var id int64
-	var exp int64
-	err := s.db.QueryRow(`SELECT account_id, expires_at FROM login_tokens WHERE token=?`, token).Scan(&id, &exp)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && exp < s.unix()) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.AccountByID(id)
+	return scanAccount(s.db.QueryRow(`SELECT `+accountCols+` FROM accounts WHERE id=(
+        SELECT account_id FROM login_tokens WHERE token=? AND expires_at>=?)`, token, s.unix()))
 }
 
 func (s *Store) SetAccountPassword(id int64, hash string) error {

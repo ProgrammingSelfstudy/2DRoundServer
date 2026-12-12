@@ -214,6 +214,45 @@ func TestServers(t *testing.T) {
 	}
 }
 
+func TestBanRemainsEffectiveWhenGatewayIsUnavailable(t *testing.T) {
+	e := newEnv(t)
+	_, operator, _ := e.tokens()
+	e.seedServer("symlf_1")
+	r := e.seedRole("retry", "symlf_1", "角色")
+	path := fmt.Sprintf("/api/accounts/%d/ban", r.AccountID)
+	e.gw.mu.Lock()
+	e.gw.down = true
+	e.gw.mu.Unlock()
+	if res := e.do(operator, "POST", path, map[string]any{"reason": "test reason"}); res.Status != 502 || !strings.Contains(res.Err(), "account banned") {
+		t.Fatalf("partial result: %d %s", res.Status, res.Body)
+	}
+	a, err := e.st.AccountByID(r.AccountID)
+	if err != nil || a.Status != 0 || a.BanReason != "test reason" {
+		t.Fatalf("ban was not persisted: %+v %v", a, err)
+	}
+	e.gw.mu.Lock()
+	e.gw.down = false
+	e.gw.mu.Unlock()
+	retry := map[string]any{"retry_disconnect": true}
+	if res := e.do(operator, "POST", path, retry); res.Status != 200 || res.JSON()["connections_kicked"] != float64(1) {
+		t.Fatalf("retry: %d %s", res.Status, res.Body)
+	}
+	a, err = e.st.AccountByID(r.AccountID)
+	if err != nil || a.BanReason != "test reason" {
+		t.Fatalf("retry overwrote reason: %+v %v", a, err)
+	}
+	if err := e.st.SetAccountStatus(r.AccountID, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.do(operator, "POST", path, retry); res.Status != 409 {
+		t.Fatalf("stale retry: %d", res.Status)
+	}
+	a, err = e.st.AccountByID(r.AccountID)
+	if err != nil || a.Status != 1 {
+		t.Fatalf("stale retry re-banned account: %+v %v", a, err)
+	}
+}
+
 func TestAccountsAndRolesBanAndKick(t *testing.T) {
 	e := newEnv(t)
 	_, operator, _ := e.tokens()
@@ -237,13 +276,13 @@ func TestAccountsAndRolesBanAndKick(t *testing.T) {
 		t.Fatalf("server filter: %v", got)
 	}
 
-	// banning an account kicks every role it owns and revokes its login tokens
+	// banning an account revokes credentials and notifies the gateway by account ID
 	tok, _ := e.st.IssueToken(r1.AccountID, 3600)
 	if r := e.do(operator, "POST", fmt.Sprintf("/api/accounts/%d/ban", r1.AccountID), map[string]any{"reason": "外挂"}); r.Status != 200 {
 		t.Fatalf("ban: %d %s", r.Status, r.Body)
 	}
-	if len(e.gw.kicks) != 2 {
-		t.Fatalf("both roles of the account must be kicked: %v", e.gw.kicks)
+	if len(e.gw.kicks) != 1 || e.gw.kicks[0] != fmt.Sprintf("account:%d", r1.AccountID) {
+		t.Fatalf("the whole account must be disconnected: %v", e.gw.kicks)
 	}
 	if _, err := e.st.AccountByToken(tok); err == nil {
 		t.Fatal("a banned account keeps a working game token")

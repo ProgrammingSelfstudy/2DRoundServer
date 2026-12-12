@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"2droundserver/internal/proto"
@@ -20,7 +21,8 @@ type Session struct {
 	conn   net.Conn
 	Remote string
 	// Connected is when the connection was accepted.
-	Connected time.Time
+	Connected  time.Time
+	LoginToken string // credential bound to the account by the connection read loop
 	// 13407 identifies an offer only by slot. The read loop remembers which shelf this connection saw.
 	TreasureShopView struct{ RID, Expires, Refreshes int64 }
 
@@ -33,6 +35,7 @@ type Session struct {
 	account *store.Account
 	role    *store.Role
 	closed  bool
+	revoked atomic.Bool
 
 	// 1197 bookkeeping, owned by the read loop
 	pending *signature
@@ -49,6 +52,10 @@ func (s *Session) Role() *store.Role       { s.mu.Lock(); defer s.mu.Unlock(); r
 
 func (s *Session) SetAccount(a *store.Account) {
 	s.mu.Lock()
+	if s.closed || s.revoked.Load() {
+		s.mu.Unlock()
+		return
+	}
 	s.account = a
 	s.mu.Unlock()
 	if a != nil && s.releaseLogin != nil {
@@ -56,6 +63,17 @@ func (s *Session) SetAccount(a *store.Account) {
 	}
 }
 func (s *Session) SetRole(r *store.Role) { s.mu.Lock(); s.role = r; s.mu.Unlock() }
+
+// LeaveRole releases the previous role when a connection selects another.
+func (s *Session) LeaveRole() {
+	if role := s.Role(); role != nil {
+		s.srv.Hub.Unregister(role.RID, s)
+		if s.srv.OnDisconnect != nil {
+			s.srv.OnDisconnect(s)
+		}
+		s.SetRole(nil)
+	}
+}
 
 type pendingWrite struct {
 	frame  []byte

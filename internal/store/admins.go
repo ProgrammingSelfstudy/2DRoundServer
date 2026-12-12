@@ -20,6 +20,20 @@ func (s *Store) CountAdmins() (int, error) {
 	return n, err
 }
 
+// InitializeFirstAdmin can succeed only once, including concurrent invocations.
+func (s *Store) InitializeFirstAdmin(hash string) error {
+	res, err := s.db.Exec(`INSERT INTO admins(username,password_hash,role,created_at)
+		SELECT 'admin',?,'superadmin',? WHERE NOT EXISTS(SELECT 1 FROM admins)`, hash, s.unix())
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return ErrConflict
+	}
+	return err
+}
+
 func (s *Store) CreateAdmin(username, hash, role string) (*Admin, error) {
 	now := s.unix()
 	r, err := s.db.Exec(`INSERT INTO admins(username,password_hash,role,created_at) VALUES(?,?,?,?)`, username, hash, role, now)

@@ -75,7 +75,18 @@ func (s *Server) setPayConfig(w http.ResponseWriter, r *http.Request, p *princip
 
 // payProof sends the screenshot of an order as a data URL, the way the QR codes travel.
 func (s *Server) payProof(w http.ResponseWriter, r *http.Request, p *principal) {
-	mime, data, err := s.Store.PayProof(r.PathValue("no"))
+	no := r.PathValue("no")
+	var mime string
+	var data []byte
+	var history []store.PayProofReplacement
+	err := s.Store.AdminTransaction(func(tx *store.Store) error {
+		var err error
+		mime, data, err = tx.PayProof(no)
+		if err == nil {
+			history, err = tx.PayProofReplacements(no)
+		}
+		return err
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		fail(w, 404, "no screenshot for this order")
 		return
@@ -84,7 +95,7 @@ func (s *Server) payProof(w http.ResponseWriter, r *http.Request, p *principal) 
 		internalErr(w, s, err)
 		return
 	}
-	writeJSON(w, 200, map[string]string{"image": "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)})
+	writeJSON(w, 200, map[string]any{"image": "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), "replacements": history})
 }
 
 func (s *Server) rows(orders []store.PayOrder) []payOrderRow {

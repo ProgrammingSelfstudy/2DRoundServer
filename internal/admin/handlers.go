@@ -348,7 +348,8 @@ func (s *Server) banAccount(w http.ResponseWriter, r *http.Request, p *principal
 		return
 	}
 	var req struct {
-		Reason string `json:"reason"`
+		Reason          string `json:"reason"`
+		RetryDisconnect bool   `json:"retry_disconnect"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -366,16 +367,39 @@ func (s *Server) banAccount(w http.ResponseWriter, r *http.Request, p *principal
 		internalErr(w, s, err)
 		return
 	}
-	if err := s.Store.SetAccountStatus(id, 0, req.Reason); err != nil {
+	if req.RetryDisconnect {
+		if acc.Status != 0 {
+			fail(w, http.StatusConflict, "账号已解封，请刷新列表")
+			return
+		}
+	} else if err := s.Store.SetAccountStatus(id, 0, req.Reason); err != nil {
 		internalErr(w, s, err)
 		return
 	}
-	rids, _ := s.Store.RoleIDsOfAccount(id)
-	for _, rid := range rids {
-		s.kick(rid)
+	var reply struct {
+		Kicked *int `json:"kicked"`
 	}
-	s.audit(r, p, "account.ban", acc.Account, map[string]any{"id": id, "reason": req.Reason, "roles_kicked": len(rids)})
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	err = s.gateway("POST", "/kick/account?id="+strconv.FormatInt(id, 10), &reply)
+	confirmed := err == nil && reply.Kicked != nil && *reply.Kicked >= 0
+	detail := map[string]any{"id": id, "gateway_notified": confirmed}
+	if req.RetryDisconnect {
+		detail["retry_disconnect"] = true
+	} else {
+		detail["reason"] = req.Reason
+	}
+	if confirmed {
+		detail["connections_kicked"] = *reply.Kicked
+	}
+	s.audit(r, p, "account.ban", acc.Account, detail)
+	if !confirmed {
+		if current, err := s.Store.AccountByID(id); err == nil && current.Status != 0 {
+			fail(w, http.StatusConflict, "账号已解封，请刷新列表")
+			return
+		}
+		fail(w, http.StatusBadGateway, "account banned, gateway disconnection not confirmed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "connections_kicked": *reply.Kicked})
 }
 
 func (s *Server) unbanAccount(w http.ResponseWriter, r *http.Request, p *principal) {

@@ -554,52 +554,49 @@ func (e *eliteSvc) settle(s *gateway.Session, opp arenaOpp, won bool, replayID, 
 	if role == nil {
 		return nil
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	now := s.Now()
-	er, err := e.role(role.RID, now)
+	var old, oldScore, add int64
+	var reward [][2]int64
+	result := int64(2)
+	er, err := e.changeRole(role.RID, now, func(tx *store.Store, er *eliteRole) error {
+		cur := eliteCfg.level(er.Lev)
+		old, oldScore = er.Lev, er.Score
+		if won {
+			result = 1
+			add = int64(eliteCfg.list("normal_win_base_exp_add")[0])
+			er.Wins++
+			er.Streak++
+			if err := elitePassWin(tx, role.RID, now); err != nil {
+				return err
+			}
+		} else {
+			add = -int64(eliteCfg.list("normal_lose_base_exp_down")[0])
+			er.Loses++
+			er.Streak = 0
+		}
+		er.Score = max(0, er.Score+add)
+		if cur.NextID != 0 && er.Score >= cur.NeedExp {
+			next := eliteCfg.level(cur.NextID)
+			er.Lev, er.Score = next.ID, next.InitExp
+			reward = next.Award
+		}
+		if er.Lev > er.Best {
+			er.Best = er.Lev
+		}
+		er.Next++
+		er.Logs = append([]eliteLog{{ID: er.Next, RID: opp.RID, SrvID: opp.SrvID, Name: opp.Name, Lev: opp.Lev, Face: opp.Face, Power: opp.Power, Rank: er.Lev, Ret: result, Time: now.Unix(), Detail: detail}}, er.Logs...)
+		er.Logs = er.Logs[:min(len(er.Logs), eliteLogKeep)]
+		if len(reward) == 0 {
+			return nil
+		}
+		ga, gi := map[int64]int64{}, map[int64]int64{}
+		splitGains(guildGains(reward), 1, ga, gi)
+		return tx.Exchange(role.RID, nil, nil, ga, gi)
+	})
 	if err != nil {
 		return err
 	}
-	cur := eliteCfg.level(er.Lev)
-	old, oldScore := er.Lev, er.Score
-	add := int64(0)
-	var reward [][2]int64
-	result := int64(2)
-	if won {
-		result = 1
-		add = int64(eliteCfg.list("normal_win_base_exp_add")[0])
-		er.Wins++
-		er.Streak++
-		if err := elitePassWin(e.st, role.RID, now); err != nil {
-			return err
-		}
-	} else {
-		add = -int64(eliteCfg.list("normal_lose_base_exp_down")[0])
-		er.Loses++
-		er.Streak = 0
-	}
-	er.Score = max(0, er.Score+add)
-	if cur.NextID != 0 && er.Score >= cur.NeedExp {
-		next := eliteCfg.level(cur.NextID)
-		er.Lev, er.Score = next.ID, next.InitExp
-		reward = next.Award
-	}
-	if er.Lev > er.Best {
-		er.Best = er.Lev
-	}
-	er.Next++
-	er.Logs = append([]eliteLog{{ID: er.Next, RID: opp.RID, SrvID: opp.SrvID, Name: opp.Name, Lev: opp.Lev, Face: opp.Face, Power: opp.Power, Rank: er.Lev, Ret: result, Time: now.Unix(), Detail: detail}}, er.Logs...)
-	er.Logs = er.Logs[:min(len(er.Logs), eliteLogKeep)]
-	if err := e.st.SaveState(role.RID, eliteModule, er); err != nil {
-		return err
-	}
 	if len(reward) > 0 {
-		ga, gi := map[int64]int64{}, map[int64]int64{}
-		splitGains(guildGains(reward), 1, ga, gi)
-		if err := e.st.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
-			return err
-		}
 		if err := sendAssets(s, e.st, role.RID); err != nil {
 			return err
 		}
@@ -631,37 +628,65 @@ func eliteItems(reward [][2]int64) []proto.Message {
 	return out
 }
 
+type eliteActionDenied string
+
+func (d eliteActionDenied) Error() string { return string(d) }
+
+// Reload qualification and balances inside the same transaction. The mutex
+// also serializes this change with the gateway's other elite-match handlers.
+func (e *eliteSvc) changeRole(rid int64, now time.Time, change func(*store.Store, *eliteRole) error) (*eliteRole, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var er *eliteRole
+	err := e.st.AdminTransaction(func(tx *store.Store) error {
+		scoped := &eliteSvc{st: tx}
+		var err error
+		er, err = scoped.role(rid, now)
+		if err != nil {
+			return err
+		}
+		if err := change(tx, er); err != nil {
+			return err
+		}
+		return tx.SaveState(rid, eliteModule, er)
+	})
+	return er, err
+}
+
+func (e *eliteSvc) buyAttempt(rid int64, now time.Time) (*eliteRole, error) {
+	return e.changeRole(rid, now, func(tx *store.Store, er *eliteRole) error {
+		if er.Bought >= int64(len(eliteCfg.Buy)) {
+			return eliteActionDenied("当前已经购买达到上限")
+		}
+		cur, err := tx.RoleByID(rid)
+		if err != nil {
+			return err
+		}
+		price := eliteCfg.Buy[er.Bought]
+		if int64(cur.VIPLev) < price.Vip {
+			return eliteActionDenied("提升VIP等级可增加购买次数")
+		}
+		if err := tx.Exchange(rid, map[int64]int64{3: price.Cost[0][1]}, nil, nil, nil); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return eliteActionDenied("钻石不足")
+			}
+			return err
+		}
+		er.Bought++
+		return nil
+	})
+}
+
 func (e *eliteSvc) buy(s *gateway.Session, _ proto.Message) error {
 	role := s.Role()
 	if role == nil {
 		return nil
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	cur, err := e.st.RoleByID(role.RID)
-	if err != nil {
-		return err
-	}
-	er, err := e.role(role.RID, s.Now())
-	if err != nil {
-		return err
-	}
-	if er.Bought >= int64(len(eliteCfg.Buy)) {
-		return e.refuse(s, 24904, "当前已经购买达到上限")
-	}
-	price := eliteCfg.Buy[er.Bought]
-	if int64(cur.VIPLev) < price.Vip {
-		return e.refuse(s, 24904, "提升VIP等级可增加购买次数")
-	}
-	err = e.st.Exchange(role.RID, map[int64]int64{3: price.Cost[0][1]}, map[int64]int64{}, map[int64]int64{}, map[int64]int64{})
-	if errors.Is(err, store.ErrConflict) {
-		return e.refuse(s, 24904, "钻石不足")
+	er, err := e.buyAttempt(role.RID, s.Now())
+	if denial, ok := err.(eliteActionDenied); ok {
+		return e.refuse(s, 24904, string(denial))
 	}
 	if err != nil {
-		return err
-	}
-	er.Bought++
-	if err := e.st.SaveState(role.RID, eliteModule, er); err != nil {
 		return err
 	}
 	if err := sendAssets(s, e.st, role.RID); err != nil {
@@ -692,37 +717,37 @@ func (e *eliteSvc) history(s *gateway.Session, req proto.Message) error {
 		"zone_id": req.Int("zone_id"), "max_zone_id": eliteZone})
 }
 
+func (e *eliteSvc) claimLevelReward(rid, lev int64, now time.Time) (*eliteRole, error) {
+	return e.changeRole(rid, now, func(tx *store.Store, er *eliteRole) error {
+		l := eliteCfg.level(lev)
+		switch {
+		case l.ID != lev || len(l.LevAward) == 0:
+			return eliteActionDenied("没有这个段位奖励")
+		case er.Lev < lev:
+			return eliteActionDenied("段位未达到")
+		case has(er.Claimed, lev):
+			return eliteActionDenied("已经领取过了")
+		}
+		ga, gi := map[int64]int64{}, map[int64]int64{}
+		splitGains(guildGains(l.LevAward), 1, ga, gi)
+		if err := tx.Exchange(rid, nil, nil, ga, gi); err != nil {
+			return err
+		}
+		er.Claimed = append(er.Claimed, lev)
+		return nil
+	})
+}
+
 func (e *eliteSvc) reward(s *gateway.Session, req proto.Message) error {
 	role := s.Role()
 	if role == nil {
 		return nil
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	er, err := e.role(role.RID, s.Now())
+	er, err := e.claimLevelReward(role.RID, req.Int("lev"), s.Now())
+	if denial, ok := err.(eliteActionDenied); ok {
+		return e.refuse(s, 24915, string(denial))
+	}
 	if err != nil {
-		return err
-	}
-	lev := req.Int("lev")
-	l := eliteCfg.level(lev)
-	switch {
-	case l.ID != lev || len(l.LevAward) == 0:
-		return e.refuse(s, 24915, "没有这个段位奖励")
-	case er.Lev < lev:
-		return e.refuse(s, 24915, "段位未达到")
-	}
-	for _, c := range er.Claimed {
-		if c == lev {
-			return e.refuse(s, 24915, "已经领取过了")
-		}
-	}
-	ga, gi := map[int64]int64{}, map[int64]int64{}
-	splitGains(guildGains(l.LevAward), 1, ga, gi)
-	if err := e.st.Exchange(role.RID, map[int64]int64{}, map[int64]int64{}, ga, gi); err != nil {
-		return err
-	}
-	er.Claimed = append(er.Claimed, lev)
-	if err := e.st.SaveState(role.RID, eliteModule, er); err != nil {
 		return err
 	}
 	if err := sendAssets(s, e.st, role.RID); err != nil {

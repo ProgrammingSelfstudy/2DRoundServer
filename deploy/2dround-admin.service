@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 User=2dround
+UMask=0077
 WorkingDirectory=/opt/2dround
 ExecStart=/opt/2dround/bin/admin -config configs/prod.yaml
 Restart=always

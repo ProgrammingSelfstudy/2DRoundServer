@@ -1,6 +1,7 @@
 package game
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -64,10 +65,6 @@ func TestReturnActionWhoComesBack(t *testing.T) {
 	if r := c.waitFor(27902); r.Int("is_open") != 0 {
 		t.Fatalf("over: %v", r)
 	}
-	// 27902 answers before retWith saves its state, so a late save could overwrite the reset below; 10905 writes
-	// nothing, and the session runs requests in order, so its answer means the 27902 handler has finished
-	c.send(10905, proto.Message{})
-	c.waitFor(10905)
 	// too short away, too low a level
 	short := *role
 	short.Lev, short.LastLogoutAt = 50, actNow.Unix()-10*86400
@@ -99,6 +96,9 @@ func TestReturnActionGiftAndSignin(t *testing.T) {
 	}
 	if r := c.waitFor(27900); r.Int("flag") != 1 {
 		t.Fatalf("27900 after: %v", r)
+	}
+	if state := e.retState(t, role); !state.Gift {
+		t.Fatal("gift reply preceded committed claim")
 	}
 	c.send(27901, proto.Message{})
 	if r := c.waitFor(27901); r.Int("code") != 0 {
@@ -312,5 +312,46 @@ func TestReturnActionShop(t *testing.T) {
 	}
 	if items, _ := e.st.RoleItems(role.RID); items[10418] != 1000-3*60 || items[10403] < 3 {
 		t.Fatalf("items: %v", items)
+	}
+}
+
+func TestReturnActionClaimSurvivesReplyFailure(t *testing.T) {
+	e, client, role, _ := retEnv(t)
+	client.settle()
+	e.retBack(t, role, actNow.Unix())
+	session := e.gw.Hub.Online(role.RID)
+	if session == nil {
+		t.Fatal("entered role has no session")
+	}
+	writeErr := errors.New("reply unavailable")
+	err := retForRole(session, e.st, role, func(c *retCtx) error {
+		c.d.Gift = true
+		if err := grantReturnItems(c.tx, role.RID, retCfg.Gift); err != nil {
+			return err
+		}
+		c.replies = append(c.replies, func() error {
+			mu := adminModuleMutex(e.st, retModule)
+			if !mu.TryLock() {
+				return errors.New("module lock held during notification")
+			}
+			mu.Unlock()
+			return writeErr
+		})
+		return nil
+	})
+	if !errors.Is(err, writeErr) {
+		t.Fatal(err)
+	}
+	before, err := e.st.RoleItems(role.RID)
+	if err != nil || before[10416] < 500 {
+		t.Fatalf("committed grant: %v, %v", before, err)
+	}
+	client.send(27901, proto.Message{})
+	if result := client.waitFor(27901); result.Int("code") != 0 {
+		t.Fatalf("retry after failed reply: %v", result)
+	}
+	after, err := e.st.RoleItems(role.RID)
+	if err != nil || after[10416] != before[10416] {
+		t.Fatalf("retry changed grant: %v %v", after, err)
 	}
 }

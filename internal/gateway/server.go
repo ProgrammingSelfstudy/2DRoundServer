@@ -176,6 +176,39 @@ func (s *Server) Close() {
 	s.wg.Wait()
 }
 
+// KickAccount revokes every authenticated session immediately, including role selectors.
+// The returned channel reports how many connections have finished closing.
+func (s *Server) KickAccount(id int64) <-chan int {
+	s.mu.Lock()
+	var revoked []*Session
+	for sess := range s.conns {
+		sess.mu.Lock()
+		if !sess.closed && sess.account != nil && sess.account.ID == id && !sess.revoked.Swap(true) {
+			revoked = append(revoked, sess)
+		}
+		sess.mu.Unlock()
+	}
+	s.mu.Unlock()
+
+	// Give every client a bounded opportunity to receive its disconnect notice.
+	// A slow connection must not delay the revocation of the others.
+	var wg sync.WaitGroup
+	for _, sess := range revoked {
+		wg.Go(func() {
+			deadline := time.AfterFunc(300*time.Millisecond, sess.Close)
+			defer deadline.Stop()
+			sess.Send(10310, proto.Message{"is_show": 1, "msg": "账号已被封禁或被管理员下线"})
+			sess.Close()
+		})
+	}
+	closed := make(chan int, 1)
+	go func() {
+		wg.Wait()
+		closed <- len(revoked)
+	}()
+	return closed
+}
+
 // clientIP is the address part of a connection's remote address.
 func clientIP(c net.Conn) string {
 	addr := c.RemoteAddr().String()
@@ -306,6 +339,9 @@ func (s *Server) safeDispatch(sess *Session, fr proto.Frame) (err error) {
 			err = fmt.Errorf("panic: %v", v)
 		}
 	}()
+	if sess.revoked.Load() {
+		return ErrClose
+	}
 	return s.dispatch(sess, fr)
 }
 

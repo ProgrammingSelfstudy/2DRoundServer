@@ -127,7 +127,7 @@ func registerGame(gw *gateway.Server, st *store.Store, cfg *config.Config) func(
 	chat := &game.ChatService{Store: st, SrvID: cfg.Gateway.SrvID, Hub: gw.Hub, Log: logger, MinInterval: time.Second}
 	chat.Register(gw.Router)
 	(&game.Login{Store: st, SrvID: cfg.Gateway.SrvID, Hub: gw.Hub, Log: logger, MaxRoles: 3, Friends: friends, OnlineGift: online, Chat: chat, NewRoleFlow: cfg.Gateway.NewRoleFlow, OriginalOnboarding: cfg.Gateway.OriginalOnboarding}).Register(gw.Router)
-	mail := &game.MailService{Store: st, SrvID: cfg.Gateway.SrvID, Hub: gw.Hub, Log: logger}
+	mail := &game.MailService{KickAccount: gw.KickAccount, Store: st, SrvID: cfg.Gateway.SrvID, Hub: gw.Hub, Log: logger}
 	mail.Register(gw.Router)
 	notices := &game.NoticeService{Store: st, Hub: gw.Hub, Log: logger}
 	notices.Register(gw.Router)

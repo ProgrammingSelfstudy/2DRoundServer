@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
 )
 
 func TestAdminPay(t *testing.T) {
@@ -60,7 +59,11 @@ func TestAdminPay(t *testing.T) {
 	if res := e.do(viewer, "GET", "/api/pay/orders/"+no+"/proof", nil); res.Status != 404 {
 		t.Fatalf("proof before upload: %d", res.Status)
 	}
-	if err := e.st.SetPayProof(no, "image/png", []byte("\x89PNG\r\n\x1a\n")); err != nil {
+	access, err := e.st.RenewOrderAccess(no, role.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetPayProof(no, access, "image/png", []byte("\x89PNG\r\n\x1a\n")); err != nil {
 		t.Fatal(err)
 	}
 	if res := e.do(viewer, "GET", "/api/pay/orders/"+no+"/proof", nil); res.Status != 200 || !strings.Contains(string(res.Body), "data:image/png;base64,") {

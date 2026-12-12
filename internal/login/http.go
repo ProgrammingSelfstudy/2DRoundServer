@@ -32,7 +32,11 @@ const platform = "symlf" // PLATFORM_NAME in the client's config.lua
 func (s *Server) Handler() http.Handler {
 	// A plain HandlerFunc (not ServeMux) so odd client paths are not redirected.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.Log.Printf("http %s %s from %s", r.Method, r.URL.EscapedPath(), r.RemoteAddr)
+		logPath := r.URL.EscapedPath()
+		if strings.HasPrefix(r.URL.Path, "/pay/") {
+			logPath = "/pay"
+		}
+		s.Log.Printf("http %s %s from %s", r.Method, logPath, r.RemoteAddr)
 		// The client's URLs were patched in place at equal length, so they may
 		// carry filler such as "////log" or "?&&&username=": match loosely.
 		p := r.URL.Path
@@ -252,6 +256,11 @@ func (s *Server) userLogin(w http.ResponseWriter, r *http.Request) {
 	// The client keeps this reply's msg in a global and later sends it as the
 	// "token" arg of 1164 (confirmed on device), so msg carries the real token.
 	tok, err := s.Store.IssueToken(acc.ID, int64(s.Cfg.LoginHTTP.TokenTTLHours)*3600)
+	if errors.Is(err, store.ErrNotFound) {
+		// The account can be banned between password verification and token issuance.
+		fmt.Fprint(w, `{msg="208"}`)
+		return
+	}
 	if err != nil {
 		http.Error(w, "token", http.StatusInternalServerError)
 		return
